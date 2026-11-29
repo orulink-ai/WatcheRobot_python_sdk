@@ -162,3 +162,37 @@ def test_service_can_publish_to_managed_application_sink() -> None:
         await service.stop()
 
     asyncio.run(scenario())
+
+
+def test_udp_preview_service_keeps_receiving_after_icmp_port_unreachable() -> None:
+    import socket
+
+    async def scenario() -> None:
+        service = FaceTrackingUdpPreviewService(
+            session=connected_session(),
+            registry=FakeRegistry(),
+            host="127.0.0.1",
+            port=0,
+        )
+        await service.start()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed_sock:
+                closed_sock.bind(("127.0.0.1", 0))
+                closed_port = closed_sock.getsockname()[1]
+
+            assert service._transport is not None
+            service._transport.sendto(b"feedback-to-closed-port", ("127.0.0.1", closed_port))
+            await asyncio.sleep(0.05)
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b"incoming-after-icmp", ("127.0.0.1", service.bound_port))
+
+            deadline = asyncio.get_running_loop().time() + 1.0
+            while service.stats.datagrams_received < 1 and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.02)
+
+            assert service.stats.datagrams_received >= 1
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())

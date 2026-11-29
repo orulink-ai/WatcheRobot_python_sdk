@@ -28,6 +28,7 @@ from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingState,
     PairingSessionError,
 )
+from watcherobot.runtime.daemon.udp_socket import create_udp_socket
 
 
 PAIRING_UDP_PORT = 37021
@@ -167,6 +168,7 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         self._datagram_handler = datagram_handler
         self._transport: asyncio.DatagramTransport | None = None
         self._receive_tasks: set[asyncio.Task[bool]] = set()
+        self._receive_failed = False
 
     @classmethod
     async def open(
@@ -180,18 +182,29 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
             datagram_handler=datagram_handler,
         )
         loop = asyncio.get_running_loop()
-        transport, _ = await loop.create_datagram_endpoint(
-            lambda: protocol,
-            local_addr=(interface.local_ip, port),
-            family=socket.AF_INET,
-            allow_broadcast=True,
-        )
+        sock = create_udp_socket((interface.local_ip, port), allow_broadcast=True)
+        try:
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: protocol,
+                sock=sock,
+            )
+        except BaseException:
+            sock.close()
+            raise
         if protocol._transport is None:
             transport.close()
             raise RuntimeError(
                 "pairing UDP channel transport did not initialize"
             )
         return protocol
+
+    @property
+    def is_healthy(self) -> bool:
+        return (
+            self._transport is not None
+            and not self._transport.is_closing()
+            and not self._receive_failed
+        )
 
     @property
     def bound_port(self) -> int:
@@ -205,11 +218,13 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self._transport = cast(asyncio.DatagramTransport, transport)
+        self._receive_failed = False
 
     def connection_lost(self, _exc: Exception | None) -> None:
         self._transport = None
 
     def error_received(self, exc: Exception) -> None:
+        self._receive_failed = True
         _LOGGER.warning(
             "Pairing UDP channel error interface=%s local=%s error=%s",
             self.interface.interface_name,
@@ -392,9 +407,21 @@ class PairingUdpService:
                 )
 
             for interface in desired:
-                if interface in self._channels:
-                    self._channel_errors.pop(interface, None)
-                    continue
+                existing = self._channels.get(interface)
+                if existing is not None:
+                    if getattr(existing, "is_healthy", True):
+                        self._channel_errors.pop(interface, None)
+                        continue
+                    self._channels.pop(interface, None)
+                    existing.close()
+                    if self._selected_interface == interface:
+                        self._selected_interface = None
+                    self._emit_event(
+                        "Pairing UDP channel rebuilding after receive error "
+                        f"(interface={interface.interface_name}, "
+                        f"local={interface.local_ip})",
+                        warning=True,
+                    )
                 handler = self._handler_for(interface)
                 try:
                     channel = await self._channel_factory(

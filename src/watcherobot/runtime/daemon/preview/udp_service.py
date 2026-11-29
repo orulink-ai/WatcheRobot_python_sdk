@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable
 
 from ..connections.registry import ExternalClientRole, ExternalConnectionRegistry
 from ..pairing.session import DevicePairingSession
+from ..udp_socket import create_udp_socket
 from .udp_feedback import encode_preview_ack
 from .udp_protocol import (
     CompletedPreviewFrame,
@@ -91,10 +92,15 @@ class FaceTrackingUdpPreviewService:
         if self._transport is not None:
             return
         loop = asyncio.get_running_loop()
-        transport, _ = await loop.create_datagram_endpoint(
-            lambda: _DatagramProtocol(self),
-            local_addr=(self._host, self._port),
-        )
+        sock = create_udp_socket((self._host, self._port))
+        try:
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: _DatagramProtocol(self),
+                sock=sock,
+            )
+        except BaseException:
+            sock.close()
+            raise
         self._transport = transport
         self._publisher = asyncio.create_task(
             self._publish_loop(), name="face-tracking-udp-publisher"

@@ -13,10 +13,12 @@ from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingState,
 )
 from watcherobot.runtime.daemon.pairing.udp import (
+    PairingUdpChannel,
     PairingUdpInterface,
     PairingUdpService,
     collect_lan_interfaces,
 )
+from watcherobot.runtime.daemon.udp_socket import create_udp_socket
 
 
 DAEMON_ID = "f730f29e670c49f7a3320c4314eb9805"
@@ -464,5 +466,128 @@ def test_pair_accept_and_cancel_stay_on_the_receiving_interface() -> None:
         assert address == ("192.168.1.88", 37021)
         assert json.loads(payload)["type"] == "pair.cancel"
         await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_pairing_udp_channel_keeps_receiving_after_icmp_port_unreachable() -> None:
+    async def scenario() -> None:
+        received: asyncio.Queue[tuple[bytes, tuple[str, int]]] = asyncio.Queue()
+
+        async def on_datagram(data: bytes, address: tuple[str, int]) -> bool:
+            await received.put((data, address))
+            return True
+
+        loopback = lan("Loopback", "127.0.0.1", "127.255.255.255", netmask="255.0.0.0")
+        channel = await PairingUdpChannel.open(loopback, 0, on_datagram)
+        try:
+            # Reserve and close a local UDP port so sending to it produces ICMP Port Unreachable.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed_sock:
+                closed_sock.bind(("127.0.0.1", 0))
+                closed_port = closed_sock.getsockname()[1]
+
+            channel.send_unicast(b"probe-closed-port", ("127.0.0.1", closed_port))
+            await asyncio.sleep(0.05)
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b"reply-after-icmp", ("127.0.0.1", channel.bound_port))
+
+            data, _addr = await asyncio.wait_for(received.get(), timeout=1.0)
+            assert data == b"reply-after-icmp"
+            assert channel.is_healthy
+        finally:
+            channel.close()
+
+    asyncio.run(scenario())
+
+
+def test_udp_service_reopens_channel_when_existing_channel_becomes_unhealthy() -> None:
+    async def scenario() -> None:
+        wifi = lan("Wi-Fi", "192.168.1.20", "192.168.1.255")
+        factory = FakeChannelFactory()
+        events: list[str] = []
+        session = make_session()
+        service = PairingUdpService(
+            session=session,
+            interface_provider=lambda: (wifi,),
+            channel_factory=factory,
+            event_logger=events.append,
+        )
+        await service.start()
+        first_channel = factory.created[0]
+        first_channel.is_healthy = False
+
+        session.start_pairing(
+            pairing_code="123456",
+            target_mode="python_sdk",
+            websocket_port=8765,
+            now=10.0,
+        )
+        assert await service.broadcast_once() is True
+        assert first_channel.closed
+        assert len(factory.created) == 2
+        assert len(factory.created[1].broadcasts) == 1
+        assert any("rebuilding" in event.lower() or "removed" in event.lower() for event in events)
+        await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_create_udp_socket_suppresses_sync_winerror_10054_before_proactor_recvfrom() -> None:
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        errors: list[Exception] = []
+        received: asyncio.Queue[bytes] = asyncio.Queue()
+
+        class ProbeProtocol(asyncio.DatagramProtocol):
+            def datagram_received(self, data: bytes, _addr: tuple[str, int]) -> None:
+                received.put_nowait(data)
+
+            def error_received(self, exc: Exception) -> None:
+                errors.append(exc)
+
+        sock = create_udp_socket(("127.0.0.1", 0), allow_broadcast=True)
+        transport: asyncio.DatagramTransport | None = None
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as closed_sock:
+                closed_sock.bind(("127.0.0.1", 0))
+                closed_port = closed_sock.getsockname()[1]
+
+            # Queue ICMP Port Unreachable before WSARecvFrom is first posted.
+            sock.sendto(b"trigger-sync-connreset", ("127.0.0.1", closed_port))
+            await asyncio.sleep(0.05)
+
+            transport, _ = await loop.create_datagram_endpoint(ProbeProtocol, sock=sock)
+            await asyncio.sleep(0.05)
+
+            bound_port = transport.get_extra_info("sockname")[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b"must-arrive", ("127.0.0.1", bound_port))
+
+            assert await asyncio.wait_for(received.get(), timeout=1.0) == b"must-arrive"
+            assert errors == []
+        finally:
+            if transport is not None:
+                transport.close()
+            else:
+                sock.close()
+
+    asyncio.run(scenario())
+
+
+def test_pairing_udp_channel_error_received_marks_channel_unhealthy() -> None:
+    async def scenario() -> None:
+        loopback = lan("Loopback", "127.0.0.1", "127.255.255.255", netmask="255.0.0.0")
+
+        async def noop(_data: bytes, _address: tuple[str, int]) -> bool:
+            return False
+
+        channel = await PairingUdpChannel.open(loopback, 0, noop)
+        try:
+            assert channel.is_healthy is True
+            channel.error_received(ConnectionResetError(10054, "simulated connreset"))
+            assert channel.is_healthy is False
+        finally:
+            channel.close()
 
     asyncio.run(scenario())
