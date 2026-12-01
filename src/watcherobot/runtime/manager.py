@@ -14,6 +14,10 @@ from typing import Any
 from .daemon.instance import (
     RuntimeProcessState, default_runtime_instance_root, default_runtime_state_root,
 )
+from .daemon.port_diagnostics import (
+    format_runtime_error_marker,
+    read_startup_error,
+)
 from .repository import operation_lock
 from .cleanup import cleanup_after
 from .background_process import CREATE_NO_WINDOW, background_process_options
@@ -327,6 +331,17 @@ def _with_runtime_state_root(command: list[str], state_root: Path) -> list[str]:
     return normalized
 
 
+def _startup_exit_error(state_root: Path, launch_id: str) -> RuntimeError:
+    recorded = read_startup_error(state_root, launch_id=launch_id)
+    if recorded is not None:
+        marker = format_runtime_error_marker(recorded)
+        detail = str(recorded.get("message") or "").strip()
+        if detail:
+            return RuntimeError(f"{marker} | {detail}")
+        return RuntimeError(marker)
+    return RuntimeError("Runtime launcher exited before readiness; see runtime.log")
+
+
 @cleanup_after
 def ensure_command(
     command: list[str],
@@ -452,9 +467,7 @@ def ensure_command(
                         status = _request_json(live.control_url, "/daemon/status")
                     except CliError:
                         if process.poll() is not None:
-                            raise RuntimeError(
-                                "Runtime launcher exited before readiness; see runtime.log"
-                            )
+                            raise _startup_exit_error(resolved_state_root, launch_id)
                         time.sleep(0.05)
                         continue
                     if status.get("runtime", {}).get("launch_id") != launch_id:
@@ -472,9 +485,7 @@ def ensure_command(
                     save_launcher(selected, launch_environment)
                     return False
                 if process.poll() is not None:
-                    raise RuntimeError(
-                        "Runtime launcher exited before readiness; see runtime.log"
-                    )
+                    raise _startup_exit_error(resolved_state_root, launch_id)
                 time.sleep(0.05)
         except Exception as error:
             # Reap only our own candidate, including frozen/venv child processes.

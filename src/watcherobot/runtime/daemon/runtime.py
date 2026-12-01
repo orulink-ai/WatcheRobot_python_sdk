@@ -68,6 +68,10 @@ from watcherobot.runtime.daemon.pairing.session import (
     PairingSessionError,
 )
 from watcherobot.runtime.daemon.pairing.udp import PairingUdpService
+from watcherobot.runtime.daemon.port_diagnostics import (
+    DEFAULT_EXTERNAL_PORT,
+    DEFAULT_EXTERNAL_PORT_FALLBACK_CANDIDATES,
+)
 from watcherobot.runtime.daemon.preview.face_tracking import (
     FaceTrackingPreviewBroker,
 )
@@ -95,7 +99,8 @@ class DaemonRuntime:
         application_dir: Path,
         current_app: str | None,
         external_host: str = "0.0.0.0",
-        external_port: int = 8765,
+        external_port: int = DEFAULT_EXTERNAL_PORT,
+        external_port_fallback: bool = True,
         control_host: str = "127.0.0.1",
         control_port: int = 8767,
         auto_start_application: bool = False,
@@ -178,9 +183,15 @@ class DaemonRuntime:
         self.application.bridge.add_channel_lost_listener(
             self.face_tracking_preview.application_channel_lost
         )
+        fallback_ports = (
+            DEFAULT_EXTERNAL_PORT_FALLBACK_CANDIDATES
+            if external_port_fallback and external_port == DEFAULT_EXTERNAL_PORT
+            else ()
+        )
         self.external_server = ExternalWebSocketServer(
             host=external_host,
             port=external_port,
+            fallback_ports=fallback_ports,
             registry=connection_registry,
             router=self.router,
             hardware_hello_authorizer=self._authorize_hardware_hello,

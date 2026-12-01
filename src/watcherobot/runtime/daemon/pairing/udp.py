@@ -28,6 +28,11 @@ from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingState,
     PairingSessionError,
 )
+from watcherobot.runtime.daemon.port_diagnostics import (
+    RuntimePortConflictError,
+    classify_port_bind_error,
+    diagnose_port_conflict,
+)
 from watcherobot.runtime.daemon.udp_socket import create_udp_socket
 
 
@@ -406,6 +411,7 @@ class PairingUdpService:
                     f"local={interface.local_ip})"
                 )
 
+            last_conflict_error: OSError | None = None
             for interface in desired:
                 existing = self._channels.get(interface)
                 if existing is not None:
@@ -430,6 +436,8 @@ class PairingUdpService:
                         handler,
                     )
                 except (OSError, RuntimeError) as exc:
+                    if isinstance(exc, OSError) and classify_port_bind_error(exc) is not None:
+                        last_conflict_error = exc
                     self._channel_errors[interface] = str(exc)
                     self._emit_event(
                         "Unable to open pairing UDP channel "
@@ -455,6 +463,15 @@ class PairingUdpService:
                     self._channel_errors.pop(interface, None)
 
             if require_channel and desired and not self._channels:
+                if last_conflict_error is not None and self._requested_port > 0:
+                    raise RuntimePortConflictError(
+                        diagnose_port_conflict(
+                            self._requested_port,
+                            protocol="udp",
+                            service="pairing_udp",
+                            exc=last_conflict_error,
+                        )
+                    ) from last_conflict_error
                 raise RuntimeError(
                     "no pairing UDP interface could be bound"
                 )

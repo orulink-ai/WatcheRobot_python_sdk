@@ -11,6 +11,11 @@ from typing import Any, Awaitable, Callable
 
 from ..connections.registry import ExternalClientRole, ExternalConnectionRegistry
 from ..pairing.session import DevicePairingSession
+from ..port_diagnostics import (
+    RuntimePortConflictError,
+    classify_port_bind_error,
+    diagnose_port_conflict,
+)
 from ..udp_socket import create_udp_socket
 from .udp_feedback import encode_preview_ack
 from .udp_protocol import (
@@ -92,14 +97,35 @@ class FaceTrackingUdpPreviewService:
         if self._transport is not None:
             return
         loop = asyncio.get_running_loop()
-        sock = create_udp_socket((self._host, self._port))
+        try:
+            sock = create_udp_socket((self._host, self._port))
+        except OSError as exc:
+            if classify_port_bind_error(exc) is not None and self._port > 0:
+                raise RuntimePortConflictError(
+                    diagnose_port_conflict(
+                        self._port,
+                        protocol="udp",
+                        service="preview_udp",
+                        exc=exc,
+                    )
+                ) from exc
+            raise
         try:
             transport, _ = await loop.create_datagram_endpoint(
                 lambda: _DatagramProtocol(self),
                 sock=sock,
             )
-        except BaseException:
+        except BaseException as exc:
             sock.close()
+            if classify_port_bind_error(exc) is not None and self._port > 0:
+                raise RuntimePortConflictError(
+                    diagnose_port_conflict(
+                        self._port,
+                        protocol="udp",
+                        service="preview_udp",
+                        exc=exc,
+                    )
+                ) from exc
             raise
         self._transport = transport
         self._publisher = asyncio.create_task(
