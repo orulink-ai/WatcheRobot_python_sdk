@@ -32,6 +32,11 @@ from watcherobot.runtime.daemon.application.session import (
 )
 from watcherobot.runtime.daemon.pairing.protocol import ACCOUNT_DEVICE_ID_PATTERN, is_account_link_key
 from watcherobot.runtime.daemon.pairing.session import PairingSessionError
+from watcherobot.runtime.daemon.port_diagnostics import (
+    RuntimePortConflictError,
+    classify_port_bind_error,
+    diagnose_port_conflict,
+)
 from watcherobot.runtime.daemon.maintenance import MaintenanceError
 
 
@@ -881,14 +886,27 @@ class DaemonControlServer:
         server.install_signal_handlers = lambda: None  # type: ignore[attr-defined]
         self._server = server
         self._server_task = asyncio.create_task(
-            server.serve(),
+            self._run_server(server),
             name="daemon-control-rest",
         )
         try:
             await self._wait_until_started()
-        except Exception:
+        except BaseException:
             await self.stop()
             raise
+
+    async def _run_server(self, server: uvicorn.Server) -> None:
+        try:
+            await server.serve()
+        except SystemExit as exc:
+            if self._requested_port > 0 and not server.started:
+                conflict = diagnose_port_conflict(
+                    self._requested_port,
+                    protocol="tcp",
+                    service="control_rest",
+                )
+                raise RuntimePortConflictError(conflict) from exc
+            raise RuntimeError(f"Daemon control server exited ({exc})") from exc
 
     async def stop(self) -> None:
         server = self._server
@@ -900,7 +918,11 @@ class DaemonControlServer:
             server.should_exit = True
         if server_task is not None:
             with suppress(asyncio.CancelledError):
-                await server_task
+                if server_task.done():
+                    with suppress(BaseException):
+                        server_task.exception()
+                else:
+                    await server_task
 
     async def _wait_until_started(self) -> None:
         loop = asyncio.get_running_loop()
@@ -923,6 +945,21 @@ class DaemonControlServer:
             if server_task.done():
                 exception = server_task.exception()
                 if exception is not None:
+                    if isinstance(exception, SystemExit) and self._requested_port > 0:
+                        conflict = diagnose_port_conflict(
+                            self._requested_port,
+                            protocol="tcp",
+                            service="control_rest",
+                        )
+                        raise RuntimePortConflictError(conflict) from exception
+                    if classify_port_bind_error(exception) is not None and self._requested_port > 0:
+                        conflict = diagnose_port_conflict(
+                            self._requested_port,
+                            protocol="tcp",
+                            service="control_rest",
+                            exc=exception,
+                        )
+                        raise RuntimePortConflictError(conflict) from exception
                     raise exception
                 raise RuntimeError("Daemon control server stopped during startup")
             await asyncio.sleep(0.01)

@@ -6,11 +6,18 @@ import asyncio
 import inspect
 import ipaddress
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
+
+from watcherobot.runtime.daemon.port_diagnostics import (
+    PortConflictInfo,
+    RuntimePortConflictError,
+    classify_port_bind_error,
+    diagnose_port_conflict,
+)
 
 from watcherobot.runtime.daemon.connections.registry import (
     ClientRoleLockedError,
@@ -78,11 +85,15 @@ class ExternalWebSocketServer:
         external_disconnect_listener: ExternalDisconnectListener | None = None,
         hello_timeout_seconds: float = 5.0,
         event_logger: Callable[[str], object] | None = None,
+        fallback_ports: Sequence[int] = (),
     ) -> None:
         if hello_timeout_seconds <= 0:
             raise ValueError("hello_timeout_seconds must be positive")
         self._host = host
         self._requested_port = port
+        self._fallback_ports = tuple(
+            candidate for candidate in fallback_ports if candidate != port
+        )
         self._bound_port: int | None = None
         self.registry = registry or ExternalConnectionRegistry()
         self.router = router or RawFrameRouter(self.registry)
@@ -118,17 +129,46 @@ class ExternalWebSocketServer:
     async def start(self) -> None:
         if self._server is not None:
             return
-        self._server = await serve(
-            self._handle_connection,
-            self._host,
-            self._requested_port,
-            max_size=None,
-        )
-        sockets = self._server.sockets
-        if not sockets:
-            await self.stop()
-            raise RuntimeError("external WebSocket server has no listening socket")
-        self._bound_port = int(next(iter(sockets)).getsockname()[1])
+        candidates = (self._requested_port, *self._fallback_ports)
+        primary_conflict: PortConflictInfo | None = None
+        for index, candidate_port in enumerate(candidates):
+            try:
+                self._server = await serve(
+                    self._handle_connection,
+                    self._host,
+                    candidate_port,
+                    max_size=None,
+                )
+            except OSError as exc:
+                if classify_port_bind_error(exc) is None:
+                    raise
+                if index == 0:
+                    primary_conflict = diagnose_port_conflict(
+                        candidate_port,
+                        protocol="tcp",
+                        service="external_websocket",
+                        exc=exc,
+                    )
+                if index + 1 < len(candidates):
+                    continue
+                final_conflict = primary_conflict or diagnose_port_conflict(
+                    candidate_port,
+                    protocol="tcp",
+                    service="external_websocket",
+                    exc=exc,
+                )
+                raise RuntimePortConflictError(final_conflict) from exc
+            sockets = self._server.sockets
+            if not sockets:
+                await self.stop()
+                raise RuntimeError("external WebSocket server has no listening socket")
+            self._bound_port = int(next(iter(sockets)).getsockname()[1])
+            if primary_conflict is not None:
+                self._record_connection_event(
+                    f"External WebSocket port {primary_conflict.port} unavailable "
+                    f"({primary_conflict.summary()}); fell back to port {self._bound_port}"
+                )
+            return
 
     async def stop(self) -> None:
         await self.registry.close_all(

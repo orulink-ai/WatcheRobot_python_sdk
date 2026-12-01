@@ -26,6 +26,11 @@ from watcherobot.runtime.daemon.instance import (
     system_runtime_state_root,
 )
 from watcherobot.runtime.daemon.pairing.bindings_store import DeviceBindingsStore
+from watcherobot.runtime.daemon.port_diagnostics import (
+    DEFAULT_EXTERNAL_PORT,
+    clear_startup_error,
+    write_startup_error,
+)
 
 
 def __getattr__(name: str) -> Any:
@@ -77,7 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--external-port",
         type=int,
-        default=int(os.environ.get("WATCHER_RUNTIME_EXTERNAL_PORT", "8765")),
+        default=int(os.environ.get("WATCHER_RUNTIME_EXTERNAL_PORT", str(DEFAULT_EXTERNAL_PORT))),
+    )
+    parser.add_argument(
+        "--strict-external-port",
+        action="store_true",
+        help="Disable automatic fallback when the default external port 8765 is occupied",
     )
     parser.add_argument(
         "--pairing-port",
@@ -94,6 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-default-application-root", type=Path)
     parser.add_argument("--source-default-launcher", type=Path)
     return parser
+
+
+def _should_fallback_external_port(args: argparse.Namespace) -> bool:
+    if getattr(args, "strict_external_port", False):
+        return False
+    if os.environ.get("WATCHER_RUNTIME_EXTERNAL_PORT", "").strip():
+        return False
+    return int(args.external_port) == DEFAULT_EXTERNAL_PORT
 
 
 def _validate_source_default_options(args: argparse.Namespace) -> None:
@@ -168,6 +186,7 @@ async def run_runtime(args: argparse.Namespace) -> int:
             application_dir=state_root / "unselected",
             current_app=None,
             external_port=args.external_port,
+            external_port_fallback=_should_fallback_external_port(args),
             control_port=args.control_port,
             pairing_udp_port=args.pairing_port,
             preview_udp_port=args.preview_udp_port,
@@ -215,10 +234,16 @@ async def run_runtime(args: argparse.Namespace) -> int:
         try:
             await runtime.start()
         except Exception as exc:
+            write_startup_error(
+                state_root,
+                launch_id=os.environ.get("WATCHER_RUNTIME_LAUNCH_ID"),
+                error=exc,
+            )
             runtime.logs.record(
                 f"Daemon Runtime startup failed ({type(exc).__name__}: {exc})"
             )
             raise
+        clear_startup_error(state_root)
         runtime_metadata = runtime.runtime_metadata()
         state = RuntimeProcessState(
             pid=int(runtime_metadata["pid"]),
