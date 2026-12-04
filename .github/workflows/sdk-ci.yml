@@ -19,7 +19,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       !contains(github.event.pull_request.labels.*.name, 'release:version')
-    runs-on: [self-hosted, Linux, X64, sdk-ci]
+    runs-on: [self-hosted, Linux, X64, general-ci]
     steps:
       - name: Clean workspace before snapshot download
         run: |
@@ -102,7 +102,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'release:version')
-    runs-on: [self-hosted, Linux, X64, sdk-ci]
+    runs-on: [self-hosted, Linux, X64, general-ci]
     strategy:
       fail-fast: false
       matrix:
@@ -154,7 +154,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       contains(github.event.pull_request.labels.*.name, 'release:version')
-    runs-on: [self-hosted, Linux, X64, sdk-ci]
+    runs-on: [self-hosted, Linux, X64, general-ci]
     strategy:
       fail-fast: false
       max-parallel: 2
