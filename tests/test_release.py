@@ -165,7 +165,7 @@ def test_development_ci_uses_one_representative_python_environment() -> None:
     assert "types: [opened, synchronize, reopened, labeled, unlabeled]" in workflow
     assert "push:\n    branches: [main]" in workflow
     assert "!contains(github.event.pull_request.labels.*.name, 'release:version')" in development
-    assert "runs-on: [self-hosted, Linux, X64, sdk-ci]" in development
+    assert "runs-on: [self-hosted, Linux, X64, general-ci]" in development
     assert 'python-version: "3.11"' in development
     assert "matrix:" not in development
     assert "dependency-profile" not in development
@@ -280,7 +280,7 @@ def test_release_minimum_dependencies_are_resolved_together_with_sdk() -> None:
 def test_fake_ble_tests_run_in_development_ci_on_self_hosted_linux() -> None:
     workflow = (ROOT / ".github" / "workflows" / "sdk-ci.yml").read_text(encoding="utf-8")
 
-    assert "runs-on: [self-hosted, Linux, X64, sdk-ci]" in workflow
+    assert "runs-on: [self-hosted, Linux, X64, general-ci]" in workflow
     assert "python -m pytest tests/provisioning" in workflow
     assert "from watcherobot.provisioning.bleak_backend import BleakBackend" in workflow
 
