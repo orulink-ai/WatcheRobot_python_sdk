@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contract import FirmwareError, firmware_icon, FirmwareRequirement, firmware_id, version
+from .contract import FirmwareError, firmware_icon, FirmwareRequirement, firmware_id, version_key
 from .package import MAX_PACKAGE_BYTES, _integer, _pairs, _path
 
 CATALOG_PATH = "firmware-list.json"
@@ -120,7 +120,7 @@ def parse_catalog(document: bytes, *, provider: str) -> tuple[FirmwareRelease, .
                 raise FirmwareError("Invalid firmware hardware information")
             display[field] = tuple(value)
         identity = firmware_id(entry["firmware_id"])
-        parsed_version = version(entry["version"])
+        parsed_version = version_key(entry["version"])
         key = identity, parsed_version
         if key in identities:
             raise FirmwareError("Duplicate firmware version")
@@ -206,7 +206,7 @@ def resolve_release(
             and not release.withdrawn
             and (
                 release.firmware_id == requirement.firmware_id
-                and version(release.version) == version(requirement.recommended_version)
+                and version_key(release.version) == version_key(requirement.recommended_version)
                 and requirement.accepts(release.firmware_id, release.version)
             )
         ):

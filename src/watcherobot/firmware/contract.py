@@ -8,7 +8,10 @@ import re
 from dataclasses import dataclass
 
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-_VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+_BRAND = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+_VERSION = re.compile(
+    r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([a-z0-9][a-z0-9_-]{0,31}))?"
+)
 _COMPARISON = re.compile(
     r"(==|>=|<=|>|<)(v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
 )
@@ -47,13 +50,30 @@ def firmware_id(value: object) -> str:
     return value
 
 
-def version(value: object) -> tuple[int, int, int]:
+def firmware_brand(value: object) -> str:
+    if value == "":
+        return ""
+    if not isinstance(value, str) or _BRAND.fullmatch(value) is None:
+        raise FirmwareError("Invalid firmware brand")
+    return value
+
+
+def version_key(value: object) -> tuple[int, int, int, str]:
     if not isinstance(value, str) or len(value) > 48:
         raise FirmwareError("Firmware version must use three release numbers")
     match = _VERSION.fullmatch(value)
     if match is None:
         raise FirmwareError("Firmware version must use three release numbers")
-    return int(match[1]), int(match[2]), int(match[3])
+    return int(match[1]), int(match[2]), int(match[3]), match[4] or ""
+
+
+def version_brand(value: object) -> str:
+    return version_key(value)[3]
+
+
+def version(value: object) -> tuple[int, int, int]:
+    major, minor, patch, _ = version_key(value)
+    return major, minor, patch
 
 
 def validate_range(spec: object) -> str:
@@ -128,7 +148,7 @@ class FirmwareRequirement:
                 raise FirmwareError(
                     "Tested firmware is outside the compatibility range"
                 )
-            normalized.append(version(item))
+            normalized.append(version_key(item))
         if len(set(normalized)) != len(normalized):
             raise FirmwareError("Duplicate tested firmware version")
         return cls("required", identity, spec, recommended, tuple(tested))

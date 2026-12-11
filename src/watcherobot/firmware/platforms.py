@@ -22,7 +22,7 @@ from watcherobot.distribution.ports import AccessToken
 from watcherobot.distribution.providers import get_provider
 
 from .catalog import CATALOG_PATH, FirmwareRelease, parse_catalog
-from .contract import FirmwareError, version
+from .contract import FirmwareError, version, version_brand, version_key
 from .package import inspect_package
 from .transfer import Progress, acquire_package, release_record, validate_release
 
@@ -156,7 +156,9 @@ class FirmwarePlatform:
         from .publication import inspect_publication
 
         package = inspect_publication(path).package
-        release_version = ".".join(map(str, version(package.version)))
+        base_version = ".".join(map(str, version(package.version)))
+        brand_suffix = version_brand(package.version)
+        release_version = f"{base_version}-{brand_suffix}" if brand_suffix else base_version
         metadata = json.dumps(asdict(package), ensure_ascii=True).encode()
         emit(stage="preparing_upload", total_bytes=package.size)
         if self.provider == "huggingface":
@@ -445,7 +447,7 @@ class FirmwarePlatform:
                 item
                 for item in releases
                 if item.firmware_id == identity
-                and version(item.version) == version(selected_version)
+                and version_key(item.version) == version_key(selected_version)
             ),
             None,
         )
@@ -513,9 +515,9 @@ class FirmwarePlatform:
         )
         releases = list(parse_catalog(document.content, provider=self.provider))
         for item in releases:
-            if item.firmware_id == release.firmware_id and version(
+            if item.firmware_id == release.firmware_id and version_key(
                 item.version
-            ) == version(release.version):
+            ) == version_key(release.version):
                 artifact_fields = (
                     "provider",
                     "repo_id",

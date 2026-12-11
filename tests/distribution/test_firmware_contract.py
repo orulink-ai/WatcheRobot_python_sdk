@@ -6,7 +6,14 @@ from zipfile import ZipFile
 
 import pytest
 
-from watcherobot.firmware.contract import FirmwareError, FirmwareRequirement
+from watcherobot.firmware.contract import (
+    FirmwareError,
+    FirmwareRequirement,
+    firmware_brand,
+    version,
+    version_brand,
+    version_key,
+)
 from watcherobot.firmware.package import inspect_package
 
 
@@ -162,5 +169,61 @@ def test_malformed_flash_syntax_is_a_validation_error(tmp_path):
     with ZipFile(path, "w") as target:
         for name, data in files.items():
             target.writestr(name, data)
+    with pytest.raises(FirmwareError):
+        inspect_package(path)
+
+
+def test_branded_firmware_version_and_manifest_are_accepted(tmp_path):
+    assert version("2.3.11-joby") == (2, 3, 11)
+    assert version("v2.3.11-joby") == (2, 3, 11)
+    assert version_brand("2.3.11-joby") == "joby"
+    assert version_brand("2.3.11") == ""
+    assert version_key("v2.3.11-joby") == (2, 3, 11, "joby")
+    assert version_key("2.3.11-joby") != version_key("2.3.11")
+    assert firmware_brand("joby") == "joby"
+    assert firmware_brand("") == ""
+
+    req = FirmwareRequirement.parse(requirement(version_spec=">=2.0.0,<3.0.0", recommended_version="2.3.11", tested_versions=["2.3.11"]))
+    assert req.accepts("com.example.firmware", "v2.3.11-joby")
+
+    path = tmp_path / "joby.zip"
+    manifest = make_package(path)
+    with ZipFile(path) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    manifest["version"] = "2.3.11-joby"
+    manifest["brand"] = "joby"
+    files["firmware.json"] = json.dumps(manifest).encode()
+    with ZipFile(path, "w") as target:
+        for name, data in files.items():
+            target.writestr(name, data)
+
+    result = inspect_package(path)
+    assert result.version == "2.3.11-joby"
+    assert result.brand == "joby"
+    assert result.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"brand": "../joby", "version": "2.3.11-joby"},
+        {"brand": "JOBY", "version": "2.3.11-joby"},
+        {"brand": 123, "version": "2.3.11-joby"},
+        {"brand": "joby", "version": "2.3.11-other"},
+        {"brand": "default", "version": "2.3.11-joby"},
+        {"brand": "joby", "version": "2.3.11-joby", "unknown_field": True},
+    ],
+)
+def test_branded_firmware_rejects_invalid_or_mismatched_brand_metadata(tmp_path, updates):
+    path = tmp_path / "bad-brand.zip"
+    manifest = make_package(path)
+    with ZipFile(path) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    manifest.update(updates)
+    files["firmware.json"] = json.dumps(manifest).encode()
+    with ZipFile(path, "w") as target:
+        for name, data in files.items():
+            target.writestr(name, data)
+
     with pytest.raises(FirmwareError):
         inspect_package(path)

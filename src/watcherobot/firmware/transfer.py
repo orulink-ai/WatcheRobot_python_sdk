@@ -16,7 +16,7 @@ import httpx
 from filelock import FileLock
 
 from .catalog import FirmwareRelease, parse_catalog
-from .contract import FirmwareError, version
+from .contract import FirmwareError, version_key
 from .package import FirmwarePackage, inspect_package
 
 Progress = Callable[..., None]
@@ -57,7 +57,7 @@ def validate_release(release: FirmwareRelease) -> FirmwareRelease:
 def verify_identity(package: FirmwarePackage, release: FirmwareRelease) -> None:
     if (
         package.firmware_id != release.firmware_id
-        or version(package.version) != version(release.version)
+        or version_key(package.version) != version_key(release.version)
         or package.size != release.size
         or package.sha256 != release.sha256
     ):

@@ -23,7 +23,7 @@ from .catalog import (
     parse_catalog,
     resolve_release,
 )
-from .contract import FirmwareError, FirmwareRequirement, version
+from .contract import FirmwareError, FirmwareRequirement, version_key
 from .paths import filesystem_path
 from .platforms import FirmwarePlatform
 from .transfer import Progress, acquire_package, release_record
@@ -148,7 +148,7 @@ def _selected(
         release
         for release in releases
         if release.firmware_id == request.get("firmware_id")
-        and version(release.version) == version(request.get("version"))
+        and version_key(release.version) == version_key(request.get("version"))
         and not release.withdrawn
     ]
     if len(matches) != 1:
