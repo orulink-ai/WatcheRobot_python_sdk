@@ -86,8 +86,10 @@ def normalize_version(value: object) -> str:
 def validate_brand_version(brand: object, raw_version: object) -> str:
     normalized_brand = firmware_brand(brand)
     suffix = version_brand(raw_version)
-    if (normalized_brand == "default" and suffix) or (
-        normalized_brand not in ("", "default") and suffix != normalized_brand
+    if (
+        suffix == "default"
+        or (normalized_brand == "default" and suffix)
+        or (normalized_brand not in ("", "default") and suffix != normalized_brand)
     ):
         raise FirmwareError("Firmware version brand suffix disagrees with manifest brand")
     return normalized_brand

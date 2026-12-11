@@ -195,3 +195,101 @@ def test_prepare_package_preserves_and_accepts_brand_metadata(tmp_path):
     pkg2 = inspect_package(Path(prepared2["package_path"]))
     assert pkg2.brand == "acme"
     assert pkg2.version == "2.3.12-acme"
+
+
+def test_platform_publish_submit_and_withdraw_isolate_branded_versions(tmp_path, monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    import httpx
+    from watcherobot.distribution.ports import AccessToken, CatalogDocument
+    from watcherobot.firmware import platforms
+    from watcherobot.firmware.platforms import FirmwarePlatform
+    from watcherobot.firmware.transfer import release_record
+    from tests.distribution.test_firmware_installation import package as make_full_package
+    from zipfile import ZipFile
+
+    joby_zip = make_full_package(tmp_path / "joby-full.zip", full=True)
+    with ZipFile(joby_zip) as src:
+        files = {name: src.read(name) for name in src.namelist()}
+    manifest = json.loads(files["firmware.json"])
+    manifest["version"] = "2.3.11-joby"
+    manifest["brand"] = "joby"
+    files["firmware.json"] = json.dumps(manifest).encode("utf-8")
+    with ZipFile(joby_zip, "w") as dst:
+        for name, data in files.items():
+            dst.writestr(name, data)
+
+    repo = "author/WatcherRobot-Firmware-com.example.firmware"
+    seen_paths: list[str] = []
+
+    def gitee_handler(request: httpx.Request) -> httpx.Response:
+        suffix = request.url.path.removeprefix("/api/v5/")
+        seen_paths.append(f"{request.method} {suffix}")
+        if suffix == "user":
+            return httpx.Response(200, json={"login": "author"})
+        if suffix == "repos/" + repo:
+            return httpx.Response(200, json={"private": False, "full_name": repo, "default_branch": "master"})
+        if "/releases/tags/" in suffix:
+            return httpx.Response(404)
+        if "/contents/" in suffix:
+            if request.method == "GET":
+                return httpx.Response(404)
+            return httpx.Response(201, json={"commit": {"sha": "a" * 40}})
+        if suffix.endswith("/commits"):
+            return httpx.Response(200, json=[{"sha": "a" * 40}])
+        if suffix.endswith("/releases"):
+            payload = json.loads(request.content.decode("utf-8"))
+            assert payload["tag_name"] == "v2.3.11-joby"
+            return httpx.Response(201, json={"id": 17})
+        if suffix.endswith("/attach_files") and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if suffix.endswith("/attach_files"):
+            return httpx.Response(201, json={"id": 29, "name": "firmware.zip", "size": joby_zip.stat().st_size})
+        raise AssertionError(suffix)
+
+    with httpx.Client(transport=httpx.MockTransport(gitee_handler)) as client:
+        published = FirmwarePlatform("gitee", client=client).publish(joby_zip, AccessToken("secret"))
+    assert published.version == "2.3.11-joby"
+    assert any("versions/2.3.11-joby/manifest.json" in p for p in seen_paths)
+
+    # submit adds 2.3.11-joby alongside existing standard 2.3.11 without colliding,
+    # and request_withdrawal for 2.3.11-joby withdraws only the JOBY entry.
+    std_release = FirmwareRelease(
+        provider="gitee",
+        firmware_id="com.example.firmware",
+        version="2.3.11",
+        repo_id=repo,
+        commit="1" * 40,
+        size=1024,
+        sha256="2" * 64,
+        withdrawn=False,
+        asset_id=10,
+        download_url=f"https://gitee.com/{repo}/releases/download/v2.3.11/firmware.zip",
+    )
+    submitted_docs: list[dict[str, object]] = []
+
+    def fake_create_pr(*args, **kwargs):
+        submitted_docs.append(json.loads(kwargs["content"].decode("utf-8")))
+        return SimpleNamespace(url="https://example.com/pr/1")
+
+    catalog_bytes = json.dumps(
+        {"schema_version": 1, "firmwares": [release_record(std_release)]}
+    ).encode("utf-8")
+    fake_repo = SimpleNamespace(
+        read_catalog=lambda *a, **k: CatalogDocument(commit="3" * 40, content=catalog_bytes),
+        list_open_catalog_pull_requests=lambda *a, **k: [],
+        create_catalog_pull_request=fake_create_pr,
+    )
+    monkeypatch.setattr(platforms, "GiteeRepository", lambda: fake_repo)
+    monkeypatch.setattr(platforms, "acquire_package", lambda *a, **k: joby_zip)
+
+    backend = FirmwarePlatform("gitee")
+    monkeypatch.setattr(backend, "_gitee", lambda *a, **k: {"login": "author"})
+    backend.submit(published, AccessToken("secret"), cache_root=tmp_path / "cache")
+    assert [item["version"] for item in submitted_docs[-1]["firmwares"]] == ["2.3.11", "2.3.11-joby"]
+
+    combined_bytes = json.dumps(submitted_docs[-1]).encode("utf-8")
+    fake_repo.read_catalog = lambda *a, **k: CatalogDocument(commit="4" * 40, content=combined_bytes)
+    backend.request_withdrawal("com.example.firmware", "v2.3.11-joby", AccessToken("secret"))
+    after_withdraw = {item["version"]: item["withdrawn"] for item in submitted_docs[-1]["firmwares"]}
+    assert after_withdraw == {"2.3.11": False, "2.3.11-joby": True}

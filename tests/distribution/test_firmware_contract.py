@@ -239,6 +239,7 @@ def test_branded_firmware_version_and_manifest_are_accepted(tmp_path):
         {"brand": "joby", "version": "2.3.11"},
         {"brand": "joby", "version": "2.3.11-other"},
         {"brand": "default", "version": "2.3.11-joby"},
+        {"version": "2.3.11-default"},
         {"version": "2.3.11-JOBY"},
         {"version": "2.3.11-"},
         {"brand": "joby", "version": "2.3.11-joby", "unknown_field": True},
