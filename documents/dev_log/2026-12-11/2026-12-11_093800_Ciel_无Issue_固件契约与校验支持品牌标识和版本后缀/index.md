@@ -5,14 +5,14 @@
 - 创建时间及时区：2026-12-11 09:38:00 +08:00（Asia/Shanghai）
 - 建档作者：Ciel
 - 参与者：Ciel / Antigravity
-- 最后更新时间：2026-12-11 09:42:00 +08:00
+- 最后更新时间：2026-12-11 10:04:00 +08:00
 - 关联 Issue / 需求：无Issue（配套 `orulink-ai/WatcheRobot_esp32#362`、`orulink-ai/WatcheRobot_esp32#367` 与桌面端 `WatcheRobot_client` 提交 `55cbc476`）
 - 相关分支：`feat/firmware-brand-manifest-support`
 - 关联 PR：待创建
-- 涉及模块：`src/watcherobot/firmware/{contract.py,package.py,catalog.py,operations.py,platforms.py,status.py,transfer.py}`、`tests/distribution/test_firmware_contract.py`
+- 涉及模块：`src/watcherobot/firmware/{contract.py,package.py,catalog.py,operations.py,platforms.py,status.py,transfer.py,preparation.py}`、`docs/application-marketplace/firmware-implementation.zh-CN.md`、`tests/distribution/{test_firmware_contract.py,test_firmware_brand_isolation.py}`
 - 类型：功能 / 修复
 - 任务状态：已完成
-- 交付状态：已提交（本地分支 `feat/firmware-brand-manifest-support`，待推送/创建 PR）
+- 交付状态：本地修改（首版已提交 `92f1873`，审查修复待提交）
 
 ## 背景与目标
 
@@ -50,13 +50,24 @@ JOBY 定制固件包在 `firmware.json` 中引入了可选字段 `"brand": "joby
 - 失败结果：`ImportError: cannot import name 'firmware_brand' from 'watcherobot.firmware.contract'`。
 
 ### Green：实现后
+- 执行命令：
+  - `.\.venv\Scripts\python.exe -m pytest tests/distribution/test_firmware_contract.py tests/distribution/test_firmware_brand_isolation.py -v`（带 `dulwich` 依赖路径）
+  - 全量 13 个固件测试文件 + `tests/application/test_firmware_metadata_bridge.py`
 - 线上真包实测：`inspect_package` + `inspect_installation(require_layout=True)` 原生通过线上 `watcherobot-joyinside-joby-v2.3.11-esp32s3.zip`（`id=watcherobot-joby-joyinside`、`version=2.3.11-joby`、`brand=joby`、9 分段、15 分区、`mode=full`）。
-- 全量固件单测：`tests/distribution/test_firmware_*.py`（全部 12 个文件）+ `tests/application/test_firmware_metadata_bridge.py`：**268 passed, 1 skipped, 0 failed**。
+- 审查修复后新增专项单测：`test_firmware_contract.py` + `test_firmware_brand_isolation.py` **37/37 passed**；全量 13 个固件测试文件 + 元数据桥接测试 **276 passed, 1 skipped, 0 failed**。
+
+### Refactor：重构与审查修复
+- 消除正则与逻辑重复：在 `contract.py` 抽出 `_BRAND_PART`、`normalize_version` 与 `validate_brand_version`，收口 `package.py` 与 `platforms.py` 的版本格式化及品牌一致性校验；在 `test_firmware_contract.py` 提取 `_rewrite_manifest` 测试辅助函数。
+- 修复审查发现的 3 个 Spec 缺陷与 2 项缺口：`platforms.py` `_same_publication_metadata` 补齐 `"brand"` 保持旧版幂等发布兼容；`contract.py` `contains()` 对 `==` 与带品牌范围约束严格隔离品牌；`validate_brand_version` 要求非 `default` 品牌必须配对应 `-<brand>` 后缀；`preparation.py` 透传并允许 `brand` 元数据；同步更新正式文档 `docs/application-marketplace/firmware-implementation.zh-CN.md`。
 
 ## 变更记录
 
 ### 2026-12-11 09:42:00 +08:00｜Ciel
-- 本次改动：在 `feat/firmware-brand-manifest-support` 分支完成 SDK 原生固件品牌字段与 `-<brand>` 版本后缀支持，并补齐单测与线上真包验证。
+- 本次改动：在 `feat/firmware-brand-manifest-support` 分支完成 SDK 原生固件品牌字段与 `-<brand>` 版本后缀支持，并补齐单测与线上真包验证（已提交为 `92f1873`）。
 - 修改原因及决策变化：与桌面端 `55cbc476` 配套，使 SDK 原生支持 JOBY 及后续品牌固件包，为后续 SDK 发版与桌面端升级锁版本做好准备。
 - 验证结果：真包校验通过；全量固件测试套件 268 passed / 1 skipped / 0 failed，`git diff --check` 通过。
-- 尚存问题：尚未 commit/push，待用户确认是否提交并创建 PR。
+
+### 2026-12-11 10:04:00 +08:00｜Ciel
+- 本次改动：按双轴代码审查结论修复旧版幂等发布回归（`platforms.py` `_same_publication_metadata` 补齐 `"brand"`）、`contains()` `==` 及带品牌范围隔离、非对称 `brand`/后缀校验、`preparation.py` 透传 `brand`，收敛 `normalize_version`/`validate_brand_version` 与测试 helper，补充 `test_firmware_brand_isolation.py` 覆盖全部下游模块，并同步更新 `docs/application-marketplace/firmware-implementation.zh-CN.md`。
+- 验证结果：`test_firmware_contract.py` + `test_firmware_brand_isolation.py` 37/37 passed，全量 13 文件固件测试套件 **276 passed / 1 skipped / 0 failed**，线上真包 `v2.3.11-joby` 复测通过，`git diff --check` 通过。
+- 尚存问题：待用户确认是否追加 commit / 推送并创建 PR。

@@ -14,11 +14,9 @@ from zipfile import BadZipFile, ZipFile
 
 from .contract import (
     FirmwareError,
-    firmware_brand,
     firmware_icon,
     firmware_id,
-    version,
-    version_brand,
+    validate_brand_version,
 )
 
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
@@ -213,13 +211,7 @@ def inspect_package(path: Path) -> FirmwarePackage:
                 ):
                     raise FirmwareError("Unsupported firmware schema or chip")
                 identity = firmware_id(manifest["id"])
-                version(manifest["version"])
-                brand = firmware_brand(manifest.get("brand", ""))
-                version_suffix = version_brand(manifest["version"])
-                if brand == "default" and version_suffix:
-                    raise FirmwareError("Firmware version brand suffix disagrees with manifest brand")
-                if brand not in ("", "default") and version_suffix and version_suffix != brand:
-                    raise FirmwareError("Firmware version brand suffix disagrees with manifest brand")
+                brand = validate_brand_version(manifest.get("brand", ""), manifest["version"])
                 if (
                     not isinstance(manifest["name"], str)
                     or not manifest["name"].strip()

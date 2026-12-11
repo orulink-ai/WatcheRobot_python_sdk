@@ -9,7 +9,9 @@ import pytest
 from watcherobot.firmware.contract import (
     FirmwareError,
     FirmwareRequirement,
+    contains,
     firmware_brand,
+    normalize_version,
     version,
     version_brand,
     version_key,
@@ -173,6 +175,18 @@ def test_malformed_flash_syntax_is_a_validation_error(tmp_path):
         inspect_package(path)
 
 
+def _rewrite_manifest(path, updates):
+    manifest = make_package(path)
+    with ZipFile(path) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    manifest.update(updates)
+    files["firmware.json"] = json.dumps(manifest).encode()
+    with ZipFile(path, "w") as target:
+        for name, data in files.items():
+            target.writestr(name, data)
+    return manifest
+
+
 def test_branded_firmware_version_and_manifest_are_accepted(tmp_path):
     assert version("2.3.11-joby") == (2, 3, 11)
     assert version("v2.3.11-joby") == (2, 3, 11)
@@ -180,22 +194,35 @@ def test_branded_firmware_version_and_manifest_are_accepted(tmp_path):
     assert version_brand("2.3.11") == ""
     assert version_key("v2.3.11-joby") == (2, 3, 11, "joby")
     assert version_key("2.3.11-joby") != version_key("2.3.11")
+    assert normalize_version("v2.3.11-joby") == "2.3.11-joby"
+    assert normalize_version("v2.3.11") == "2.3.11"
     assert firmware_brand("joby") == "joby"
     assert firmware_brand("") == ""
 
-    req = FirmwareRequirement.parse(requirement(version_spec=">=2.0.0,<3.0.0", recommended_version="2.3.11", tested_versions=["2.3.11"]))
+    assert not contains("==2.3.11", "2.3.11-joby")
+    assert contains("==2.3.11-joby", "v2.3.11-joby")
+    assert not contains(">=2.3.0-joby,<3.0.0", "2.3.11")
+    assert contains(">=2.3.0-joby,<3.0.0", "2.3.11-joby")
+
+    req = FirmwareRequirement.parse(
+        requirement(
+            version_spec=">=2.0.0,<3.0.0",
+            recommended_version="2.3.11",
+            tested_versions=["2.3.11", "2.3.11-joby"],
+        )
+    )
     assert req.accepts("com.example.firmware", "v2.3.11-joby")
+    with pytest.raises(FirmwareError, match="Duplicate"):
+        FirmwareRequirement.parse(
+            requirement(
+                version_spec=">=2.0.0,<3.0.0",
+                recommended_version="2.3.11-joby",
+                tested_versions=["2.3.11-joby", "v2.3.11-joby"],
+            )
+        )
 
     path = tmp_path / "joby.zip"
-    manifest = make_package(path)
-    with ZipFile(path) as source:
-        files = {name: source.read(name) for name in source.namelist()}
-    manifest["version"] = "2.3.11-joby"
-    manifest["brand"] = "joby"
-    files["firmware.json"] = json.dumps(manifest).encode()
-    with ZipFile(path, "w") as target:
-        for name, data in files.items():
-            target.writestr(name, data)
+    _rewrite_manifest(path, {"version": "2.3.11-joby", "brand": "joby"})
 
     result = inspect_package(path)
     assert result.version == "2.3.11-joby"
@@ -209,21 +236,17 @@ def test_branded_firmware_version_and_manifest_are_accepted(tmp_path):
         {"brand": "../joby", "version": "2.3.11-joby"},
         {"brand": "JOBY", "version": "2.3.11-joby"},
         {"brand": 123, "version": "2.3.11-joby"},
+        {"brand": "joby", "version": "2.3.11"},
         {"brand": "joby", "version": "2.3.11-other"},
         {"brand": "default", "version": "2.3.11-joby"},
+        {"version": "2.3.11-JOBY"},
+        {"version": "2.3.11-"},
         {"brand": "joby", "version": "2.3.11-joby", "unknown_field": True},
     ],
 )
 def test_branded_firmware_rejects_invalid_or_mismatched_brand_metadata(tmp_path, updates):
     path = tmp_path / "bad-brand.zip"
-    manifest = make_package(path)
-    with ZipFile(path) as source:
-        files = {name: source.read(name) for name in source.namelist()}
-    manifest.update(updates)
-    files["firmware.json"] = json.dumps(manifest).encode()
-    with ZipFile(path, "w") as target:
-        for name, data in files.items():
-            target.writestr(name, data)
+    _rewrite_manifest(path, updates)
 
     with pytest.raises(FirmwareError):
         inspect_package(path)
