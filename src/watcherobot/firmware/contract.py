@@ -8,9 +8,13 @@ import re
 from dataclasses import dataclass
 
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-_VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+_BRAND_PART = r"[a-z0-9][a-z0-9_-]{0,31}"
+_BRAND = re.compile(_BRAND_PART)
+_VERSION = re.compile(
+    rf"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-({_BRAND_PART}))?"
+)
 _COMPARISON = re.compile(
-    r"(==|>=|<=|>|<)(v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+    rf"(==|>=|<=|>|<)(v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-{_BRAND_PART})?)"
 )
 
 
@@ -47,13 +51,48 @@ def firmware_id(value: object) -> str:
     return value
 
 
-def version(value: object) -> tuple[int, int, int]:
+def firmware_brand(value: object) -> str:
+    if value == "":
+        return ""
+    if not isinstance(value, str) or _BRAND.fullmatch(value) is None:
+        raise FirmwareError("Invalid firmware brand")
+    return value
+
+
+def version_key(value: object) -> tuple[int, int, int, str]:
     if not isinstance(value, str) or len(value) > 48:
         raise FirmwareError("Firmware version must use three release numbers")
     match = _VERSION.fullmatch(value)
     if match is None:
         raise FirmwareError("Firmware version must use three release numbers")
-    return int(match[1]), int(match[2]), int(match[3])
+    return int(match[1]), int(match[2]), int(match[3]), match[4] or ""
+
+
+def version_brand(value: object) -> str:
+    return version_key(value)[3]
+
+
+def version(value: object) -> tuple[int, int, int]:
+    major, minor, patch, _ = version_key(value)
+    return major, minor, patch
+
+
+def normalize_version(value: object) -> str:
+    major, minor, patch, brand_suffix = version_key(value)
+    base = f"{major}.{minor}.{patch}"
+    return f"{base}-{brand_suffix}" if brand_suffix else base
+
+
+def validate_brand_version(brand: object, raw_version: object) -> str:
+    normalized_brand = firmware_brand(brand)
+    suffix = version_brand(raw_version)
+    if (
+        suffix == "default"
+        or (normalized_brand == "default" and suffix)
+        or (normalized_brand not in ("", "default") and suffix != normalized_brand)
+    ):
+        raise FirmwareError("Firmware version brand suffix disagrees with manifest brand")
+    return normalized_brand
 
 
 def validate_range(spec: object) -> str:
@@ -63,19 +102,26 @@ def validate_range(spec: object) -> str:
         match = _COMPARISON.fullmatch(part.strip())
         if match is None:
             raise FirmwareError("Unsupported firmware version comparison")
-        version(match[2])
+        version_key(match[2])
     return spec
 
 
 def contains(spec: str, candidate: str) -> bool:
     validate_range(spec)
-    actual = version(candidate)
+    actual_key = version_key(candidate)
+    actual = actual_key[:3]
     for part in spec.split(","):
         match = _COMPARISON.fullmatch(part.strip())
         assert match is not None
-        target = version(match[2])
+        target_key = version_key(match[2])
+        target = target_key[:3]
+        if match[1] == "==":
+            if actual_key != target_key:
+                return False
+            continue
+        if target_key[3] and actual_key[3] != target_key[3]:
+            return False
         accepted = {
-            "==": actual == target,
             ">=": actual >= target,
             "<=": actual <= target,
             ">": actual > target,
@@ -128,7 +174,7 @@ class FirmwareRequirement:
                 raise FirmwareError(
                     "Tested firmware is outside the compatibility range"
                 )
-            normalized.append(version(item))
+            normalized.append(version_key(item))
         if len(set(normalized)) != len(normalized):
             raise FirmwareError("Duplicate tested firmware version")
         return cls("required", identity, spec, recommended, tuple(tested))

@@ -12,7 +12,12 @@ from pathlib import Path, PurePosixPath
 from typing import IO
 from zipfile import BadZipFile, ZipFile
 
-from .contract import FirmwareError, firmware_icon, firmware_id, version
+from .contract import (
+    FirmwareError,
+    firmware_icon,
+    firmware_id,
+    validate_brand_version,
+)
 
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
 MAX_EXPANDED_BYTES = 128 * 1024 * 1024
@@ -48,6 +53,7 @@ class FirmwarePackage:
     partition_table: str = ""
     inference_model: str = ""
     icon_data_url: str = ""
+    brand: str = ""
 
 
 def _pairs(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -195,7 +201,7 @@ def inspect_package(path: Path) -> FirmwarePackage:
                 if (
                     not isinstance(manifest, dict)
                     or not required.issubset(manifest)
-                    or set(manifest) - required - {"description", "author", "notes", "partition_table", "inference_model", "icon_data_url"}
+                    or set(manifest) - required - {"description", "author", "notes", "partition_table", "inference_model", "icon_data_url", "brand"}
                 ):
                     raise FirmwareError("Invalid firmware manifest fields")
                 if (
@@ -205,7 +211,7 @@ def inspect_package(path: Path) -> FirmwarePackage:
                 ):
                     raise FirmwareError("Unsupported firmware schema or chip")
                 identity = firmware_id(manifest["id"])
-                version(manifest["version"])
+                brand = validate_brand_version(manifest.get("brand", ""), manifest["version"])
                 if (
                     not isinstance(manifest["name"], str)
                     or not manifest["name"].strip()
@@ -300,6 +306,7 @@ def inspect_package(path: Path) -> FirmwarePackage:
                     reference,
                     _text(manifest.get("inference_model", ""), 128),
                     firmware_icon(manifest.get("icon_data_url", "")),
+                    brand,
                 )
     except (
         OSError,

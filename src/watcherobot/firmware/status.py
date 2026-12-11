@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .catalog import FirmwareRelease
-from .contract import FirmwareError, firmware_id, version
+from .contract import FirmwareError, firmware_id, version_key
 
 
 def firmware_status(
@@ -28,7 +28,7 @@ def firmware_status(
     if last_write and last_write.get("status") == "succeeded":
         value = last_write.get("release", {})
         try:
-            version(value.get("version"))
+            version_key(value.get("version"))
             previous_identity = firmware_id(value.get("firmware_id"))
         except (FirmwareError, AttributeError):
             pass
@@ -48,7 +48,7 @@ def firmware_status(
     ):
         return result
     try:
-        parsed = version(observation.get("firmware_version"))
+        parsed = version_key(observation.get("firmware_version"))
     except FirmwareError:
         return result
     identity = observation.get("firmware_id")
@@ -65,7 +65,7 @@ def firmware_status(
     for release in releases:
         if (
             release.firmware_id != identity
-            or version(release.version) != parsed
+            or version_key(release.version) != parsed
             or release.withdrawn
         ):
             continue
