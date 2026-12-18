@@ -27,9 +27,14 @@ from watcherobot.distribution.ports import (
     HubInvalidResponse,
 )
 from watcherobot.distribution.submit import SubmitError, submit_application
-from watcherobot.runtime.daemon.application.manifest import (
+from watcherobot.application.images import (
     MAX_APPLICATION_IMAGE_BYTES,
+    MAX_APPLICATION_IMAGE_PIXELS,
     MAX_APPLICATION_IMAGES,
+    validate_application_image_bytes,
+    validate_local_application_image,
+)
+from watcherobot.runtime.daemon.application.manifest import (
     ApplicationManifest,
     ApplicationManifestError,
     parse_application_manifest,
@@ -195,8 +200,19 @@ def test_manifest_load_rejects_missing_corrupt_or_oversized_image(tmp_path: Path
     with pytest.raises(ApplicationManifestError, match="extension"):
         ApplicationManifest.load(tmp_path, watcherobot_version="0.1.5")
 
-    bomb = _make_image_bytes((5000, 4000), fmt="PNG")
+    # 20 MP phone photo (5000x4000) under 5 MiB is allowed; 45 MP bomb (7500x6000) is rejected.
+    phone_photo = _make_image_bytes((5000, 4000), fmt="PNG")
+    assert len(phone_photo) < MAX_APPLICATION_IMAGE_BYTES
+    _write_app(
+        tmp_path,
+        images=["assets/phone.png"],
+        create_images={"assets/phone.png": phone_photo},
+    )
+    assert ApplicationManifest.load(tmp_path, watcherobot_version="0.1.5").images == ("assets/phone.png",)
+
+    bomb = _make_image_bytes((7500, 6000), fmt="PNG")
     assert len(bomb) < MAX_APPLICATION_IMAGE_BYTES
+    assert 7500 * 6000 > MAX_APPLICATION_IMAGE_PIXELS
     _write_app(
         tmp_path,
         images=["assets/bomb.png"],
@@ -205,6 +221,38 @@ def test_manifest_load_rejects_missing_corrupt_or_oversized_image(tmp_path: Path
     with pytest.raises(ApplicationManifestError, match="maximum resolution"):
         ApplicationManifest.load(tmp_path, watcherobot_version="0.1.5")
     assert cover_data_url(bomb) is None
+
+
+def test_local_image_validation_handles_relative_root_and_traversing_regular_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_app(
+        tmp_path,
+        images=["assets/cover.png"],
+        create_images={"assets/cover.png": _make_image_bytes()},
+    )
+    monkeypatch.chdir(tmp_path.parent)
+    validate_local_application_image(
+        Path(tmp_path.name),
+        "assets/cover.png",
+        error_type=ApplicationManifestError,
+    )
+
+    _write_app(tmp_path, images=["app.py/cover.png"])
+    with pytest.raises(ApplicationManifestError):
+        ApplicationManifest.load(tmp_path, watcherobot_version="0.1.5")
+
+
+def test_validate_image_bytes_default_error_normalizes_pillow_value_error(monkeypatch) -> None:
+    from PIL import Image as PilImage
+
+    def boom(_stream):
+        raise ValueError("raw pillow internal detail")
+
+    monkeypatch.setattr(PilImage, "open", boom)
+    with pytest.raises(ValueError, match="must be a valid JPG, PNG, or WebP image") as caught:
+        validate_application_image_bytes(b"not-empty", label="cover")
+    assert "raw pillow internal detail" not in str(caught.value)
 
 
 def test_daemon_manifest_load_skips_storefront_image_decoding(tmp_path: Path) -> None:
@@ -666,3 +714,42 @@ def test_hf_adapters_upload_and_read_back_image_above_one_mib(tmp_path: Path) ->
         mp, repo_id=SPACE_ID, commit=SPACE_COMMIT, path="assets/cover.png"
     )
     assert cover_url is not None and cover_url.startswith("data:image/webp;base64,")
+
+
+def test_submit_classifies_oversized_remote_image_consistently_on_hf(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from watcherobot.distribution.hf_publish import HuggingFacePublishHubClient
+
+    local_cover = _make_image_bytes((64, 64), fmt="PNG")
+    _write_app(
+        tmp_path,
+        images=["assets/cover.png"],
+        create_images={"assets/cover.png": local_cover},
+    )
+    remote_manifest = (tmp_path / "app.json").read_bytes()
+    remote_manifest_file = tmp_path / "remote_app.json"
+    remote_manifest_file.write_bytes(remote_manifest)
+    remote_huge_cover = tmp_path / "remote_huge.png"
+    remote_huge_cover.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * MAX_APPLICATION_IMAGE_BYTES)
+
+    class OversizedHfApi:
+        def hf_hub_download(self, *, filename, **kwargs):
+            return str(remote_manifest_file if filename == "app.json" else remote_huge_cover)
+
+        def repo_info(self, **kwargs):
+            return SimpleNamespace(sha=SPACE_COMMIT)
+
+    hf_pub = HuggingFacePublishHubClient(api_factory=lambda _token: OversizedHfApi())
+    with pytest.raises(SubmitError) as caught:
+        submit_application(
+            tmp_path,
+            provider="huggingface",
+            commit=SPACE_COMMIT,
+            credentials=FakeCredentialStore(AccessToken("tok")),
+            identity_hub=FakeIdentityHub(),
+            publish_hub=hf_pub,
+            events=RecordingEvents(),
+            watcherobot_version="0.1.5",
+        )
+    assert caught.value.code is ErrorCode.APP_MANIFEST_INVALID
+    assert "5 MiB" in str(caught.value)

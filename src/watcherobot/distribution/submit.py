@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
+from watcherobot.application.images import validate_application_image_bytes
 from watcherobot.runtime.daemon.application.manifest import (
     ApplicationManifestError,
     ApplicationManifestMetadata,
     parse_application_manifest,
-    validate_application_image_bytes,
 )
 
 from .catalog_submission import (
@@ -236,6 +236,7 @@ def submit_application(
                 image_data,
                 label=f"Published image '{image_path}'",
                 expected_path=image_path,
+                error_type=ApplicationManifestError,
             )
         except ApplicationManifestError as exc:
             raise SubmitError(

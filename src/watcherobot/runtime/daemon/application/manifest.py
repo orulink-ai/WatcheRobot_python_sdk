@@ -9,11 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from watcherobot.application.images import (
-    MAX_APPLICATION_IMAGE_BYTES,
-    MAX_APPLICATION_IMAGE_PIXELS,
-    MAX_APPLICATION_IMAGES,
     parse_application_images,
-    validate_application_image_bytes as _validate_image_bytes,
     validate_local_application_image,
 )
 from watcherobot.firmware.contract import FirmwareError, FirmwareRequirement
@@ -382,21 +378,6 @@ def _parse_images(value: object) -> tuple[str, ...]:
     if value is _UNSET:
         return ()
     return parse_application_images(value, error_type=ApplicationManifestError)
-
-
-def validate_application_image_bytes(
-    data: bytes,
-    *,
-    label: str = "image",
-    expected_path: str | None = None,
-) -> str:
-    """Verify bytes represent a bounded, decodable JPG, PNG, or WebP image."""
-    return _validate_image_bytes(
-        data,
-        label=label,
-        expected_path=expected_path,
-        error_type=ApplicationManifestError,
-    )
 
 
 def _parse_supported_host_platforms(

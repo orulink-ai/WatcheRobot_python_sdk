@@ -213,23 +213,33 @@ def _validate_repo_path(path: str) -> None:
         )
 
 
-def _read_downloaded_file(value: object) -> bytes:
+def read_bounded_hf_file(
+    value: object,
+    *,
+    max_bytes: int = _MAX_SINGLE_FILE_BYTES,
+    allow_oversize_sentinel: bool = False,
+) -> bytes:
+    """Read one downloaded Hugging Face file with an upper memory bound."""
     if not isinstance(value, str) or not value:
         raise HubInvalidResponse(
             "Hugging Face download returned an invalid local path"
         )
     try:
         with Path(value).open("rb") as stream:
-            data = stream.read(_MAX_SINGLE_FILE_BYTES + 1)
+            data = stream.read(max_bytes + 1)
     except OSError as exc:
         raise HubInvalidResponse(
             "Hugging Face downloaded file cannot be read"
         ) from exc
-    if len(data) > _MAX_SINGLE_FILE_BYTES:
+    if not allow_oversize_sentinel and len(data) > max_bytes:
         raise HubInvalidResponse(
             "Hugging Face downloaded file exceeds size limit"
         )
     return data
+
+
+def _read_downloaded_file(value: object) -> bytes:
+    return read_bounded_hf_file(value)
 
 
 def _require_exact_space_commit(

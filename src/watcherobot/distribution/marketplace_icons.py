@@ -7,10 +7,8 @@ from io import BytesIO
 import xml.etree.ElementTree as ET
 
 from watcherobot.application.images import (
-    ALLOWED_IMAGE_FORMATS,
-    MAX_APPLICATION_IMAGE_BYTES,
-    MAX_APPLICATION_IMAGE_PIXELS,
     is_safe_relative_posix_path,
+    validate_application_image_bytes,
 )
 
 from .ports import HubError, MarketplaceHubClient
@@ -22,45 +20,43 @@ MAX_COVER_THUMBNAIL_BYTES = 160 * 1024
 COVER_THUMBNAIL_MAX_EDGE = 640
 
 
+def _read_safe_repo_file(
+    hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
+) -> bytes | None:
+    if not is_safe_relative_posix_path(path):
+        return None
+    try:
+        return hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
+    except HubError:
+        return None
+
+
 def read_marketplace_icon(
     hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
 ) -> str | None:
     """Return image data, never a provider URL or a read outside the pinned tree."""
-    if not is_safe_relative_posix_path(path):
-        return None
-    try:
-        data = hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
-    except HubError:
-        return None
-    return image_data_url(data)
+    data = _read_safe_repo_file(hub, repo_id=repo_id, commit=commit, path=path)
+    return image_data_url(data) if data is not None else None
 
 
 def read_marketplace_cover(
     hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
 ) -> str | None:
     """Return a bounded WebP cover thumbnail from the pinned reviewed revision."""
-    if not is_safe_relative_posix_path(path):
-        return None
-    try:
-        data = hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
-    except HubError:
-        return None
-    return cover_data_url(data)
+    data = _read_safe_repo_file(hub, repo_id=repo_id, commit=commit, path=path)
+    return cover_data_url(data) if data is not None else None
 
 
 def cover_data_url(data: bytes) -> str | None:
     """Decode and resize a validated cover image into a bounded WebP data URL."""
-    if not data or len(data) > MAX_APPLICATION_IMAGE_BYTES:
+    try:
+        validate_application_image_bytes(data, label="cover")
+    except ValueError:
         return None
     from PIL import Image, ImageOps, UnidentifiedImageError
 
     try:
         with Image.open(BytesIO(data)) as source:
-            if (source.format or "").upper() not in ALLOWED_IMAGE_FORMATS:
-                return None
-            width, height = source.size
-            if width <= 0 or height <= 0 or width * height > MAX_APPLICATION_IMAGE_PIXELS:
-                return None
             image = ImageOps.exif_transpose(source)
             has_alpha = image.mode in {"RGBA", "LA", "PA", "RGBa"} or (
                 image.mode == "P" and "transparency" in image.info

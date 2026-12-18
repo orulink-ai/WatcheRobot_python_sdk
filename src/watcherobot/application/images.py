@@ -9,7 +9,7 @@ import stat
 
 MAX_APPLICATION_IMAGES = 5
 MAX_APPLICATION_IMAGE_BYTES = 5 * 1024 * 1024
-MAX_APPLICATION_IMAGE_PIXELS = 16_000_000
+MAX_APPLICATION_IMAGE_PIXELS = 40_000_000
 IMAGE_SUFFIX_TO_FORMAT = {
     ".jpg": "JPEG",
     ".jpeg": "JPEG",
@@ -117,36 +117,41 @@ def validate_application_image_bytes(
             raise error_type(f"{label} must be a JPG, PNG, or WebP file")
     from PIL import Image, UnidentifiedImageError
 
+    invalid_message = f"{label} must be a valid JPG, PNG, or WebP image"
     try:
-        with Image.open(BytesIO(data)) as image:
-            image_format = (image.format or "").upper()
-            if image_format not in ALLOWED_IMAGE_FORMATS:
-                raise error_type(
-                    f"{label} must be a valid JPG, PNG, or WebP image"
-                )
-            if expected_format is not None and image_format != expected_format:
-                raise error_type(
-                    f"{label} content format ({image_format}) does not match file extension"
-                )
-            width, height = image.size
-            if width <= 0 or height <= 0:
-                raise error_type(f"{label} has invalid image dimensions")
-            if width * height > MAX_APPLICATION_IMAGE_PIXELS:
-                raise error_type(
-                    f"{label} exceeds maximum resolution ({MAX_APPLICATION_IMAGE_PIXELS} pixels)"
-                )
-            image.load()
-    except error_type:
-        raise
+        image = Image.open(BytesIO(data))
     except (
         OSError,
         UnidentifiedImageError,
         ValueError,
         Image.DecompressionBombError,
     ) as exc:
-        raise error_type(
-            f"{label} must be a valid JPG, PNG, or WebP image"
-        ) from exc
+        raise error_type(invalid_message) from exc
+
+    with image:
+        image_format = (image.format or "").upper()
+        if image_format not in ALLOWED_IMAGE_FORMATS:
+            raise error_type(invalid_message)
+        if expected_format is not None and image_format != expected_format:
+            raise error_type(
+                f"{label} content format ({image_format}) does not match file extension"
+            )
+        width, height = image.size
+        if width <= 0 or height <= 0:
+            raise error_type(f"{label} has invalid image dimensions")
+        if width * height > MAX_APPLICATION_IMAGE_PIXELS:
+            raise error_type(
+                f"{label} exceeds maximum resolution ({MAX_APPLICATION_IMAGE_PIXELS} pixels)"
+            )
+        try:
+            image.load()
+        except (
+            OSError,
+            UnidentifiedImageError,
+            ValueError,
+            Image.DecompressionBombError,
+        ) as exc:
+            raise error_type(invalid_message) from exc
     return image_format
 
 
@@ -155,6 +160,8 @@ def _reject_symlink(path: Path, *, error_type: type[Exception]) -> None:
         attributes = getattr(path.lstat(), "st_file_attributes", 0)
     except FileNotFoundError:
         return
+    except OSError as exc:
+        raise error_type(f"image path is invalid: {path.name}") from exc
     if path.is_symlink() or attributes & getattr(
         stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
     ):
@@ -170,7 +177,8 @@ def validate_local_application_image(
     error_type: type[Exception] = ValueError,
 ) -> None:
     """Verify one local image file exists with exact case, no symlinks, and valid content."""
-    current = application_root
+    root = Path(application_root).resolve()
+    current = root
     for part in rel_path.split("/"):
         candidate = current / part
         _reject_symlink(candidate, error_type=error_type)
@@ -187,7 +195,7 @@ def validate_local_application_image(
         current = candidate
     resolved = current.resolve()
     try:
-        resolved.relative_to(application_root)
+        resolved.relative_to(root)
     except ValueError as exc:
         raise error_type(
             "image path must stay inside the Application directory"

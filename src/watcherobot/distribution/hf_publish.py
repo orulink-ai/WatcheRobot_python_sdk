@@ -16,7 +16,7 @@ from huggingface_hub import (
 from huggingface_hub.errors import HfHubHTTPError
 
 from watcherobot import __version__
-from watcherobot.application.images import MAX_APPLICATION_IMAGE_BYTES
+from .hf_marketplace import read_bounded_hf_file
 
 from .ports import (
     AccessToken,
@@ -155,17 +155,7 @@ class HuggingFacePublishHubClient:
                 filename=path,
                 revision=commit,
             )
-            if not isinstance(downloaded, str):
-                raise HubInvalidResponse(
-                    "Hugging Face source download returned an invalid path"
-                )
-            with Path(downloaded).open("rb") as stream:
-                data = stream.read(MAX_APPLICATION_IMAGE_BYTES + 1)
-            if len(data) > MAX_APPLICATION_IMAGE_BYTES:
-                raise HubInvalidResponse(
-                    "Hugging Face downloaded file exceeds size limit"
-                )
-            return data
+            return read_bounded_hf_file(downloaded, allow_oversize_sentinel=True)
         except HubInvalidResponse:
             raise
         except Exception as exc:
