@@ -14,6 +14,7 @@ from huggingface_hub import HfApi
 from huggingface_hub.errors import HfHubHTTPError
 
 from watcherobot import __version__
+from watcherobot.application.images import MAX_APPLICATION_IMAGE_BYTES
 
 from .byte_progress import snapshot_progress_bar
 
@@ -32,7 +33,7 @@ from .ports import (
 _FULL_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 _METADATA_REMOVE_ATTEMPTS = 5
 _METADATA_REMOVE_DELAY_SECONDS = 0.1
-_MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024
+_MAX_SINGLE_FILE_BYTES = MAX_APPLICATION_IMAGE_BYTES
 PublicApiFactory = Callable[[], Any]
 
 

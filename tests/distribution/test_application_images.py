@@ -563,3 +563,106 @@ def test_hf_read_downloaded_file_rejects_oversized_single_file(tmp_path: Path) -
     oversized.write_bytes(b"x" * (MAX_APPLICATION_IMAGE_BYTES + 1))
     with pytest.raises(HubInvalidResponse, match="size limit"):
         _read_downloaded_file(str(oversized))
+
+
+def test_gitee_repository_uploads_and_reads_back_image_above_one_mib(tmp_path: Path) -> None:
+    from watcherobot.distribution.gitee_repository import GiteeRepository
+    from watcherobot.distribution.ports import UploadFile
+    from tests.distribution.test_gitee_repository import NEW_SHA, PublishApi, tree
+
+    big_png = _make_image_bytes((750, 750), fmt="PNG", noisy=True)
+    assert 1024 * 1024 < len(big_png) <= MAX_APPLICATION_IMAGE_BYTES
+    cover_file = tmp_path / "cover.png"
+    cover_file.write_bytes(big_png)
+
+    initial = {"app.json": b"{}"}
+    desired = {"app.json": b"{}", "assets/cover.png": big_png}
+    source_tree = tree(desired)
+    blobs = {item["sha"]: desired[item["path"]] for item in source_tree["tree"]}
+
+    class UploadAndReadApi(PublishApi):
+        def request(self, method, path, token, data=None):
+            if method == "GET" and token is None:
+                if "/commits/" in path:
+                    return 200, {"sha": NEW_SHA}
+                if "/git/trees/" in path:
+                    return 200, source_tree
+                if "/git/blobs/" in path:
+                    return 200, {
+                        "encoding": "base64",
+                        "content": base64.b64encode(blobs[path.rsplit("/", 1)[-1]]).decode(),
+                    }
+            return super().request(method, path, token, data)
+
+    repo = GiteeRepository(api=UploadAndReadApi(initial, desired))
+    repo.replace_repository_files(
+        AccessToken("test"),
+        repo_id="alice/app",
+        files=(
+            UploadFile.from_bytes("app.json", b"{}"),
+            UploadFile.from_path("assets/cover.png", cover_file),
+        ),
+        commit_message="Upload cover",
+    )
+    read_back = repo.read_repository_file(
+        repo_id="alice/app", commit=NEW_SHA, path="assets/cover.png"
+    )
+    assert read_back == big_png
+
+
+def test_hf_adapters_upload_and_read_back_image_above_one_mib(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from watcherobot.distribution.hf_marketplace import HuggingFaceMarketplaceHubClient
+    from watcherobot.distribution.hf_publish import HuggingFacePublishHubClient
+    from watcherobot.distribution.ports import UploadFile
+
+    big_png = _make_image_bytes((750, 750), fmt="PNG", noisy=True)
+    assert 1024 * 1024 < len(big_png) <= MAX_APPLICATION_IMAGE_BYTES
+    cover_file = tmp_path / "cover.png"
+    cover_file.write_bytes(big_png)
+    uploaded: dict[str, bytes] = {}
+
+    class FakeHfApi:
+        def list_repo_files(self, **kwargs):
+            return []
+
+        def create_commit(self, *, operations, **kwargs):
+            for op in operations:
+                if hasattr(op, "path_in_repo") and hasattr(op, "path_or_fileobj"):
+                    src = op.path_or_fileobj
+                    uploaded[op.path_in_repo] = (
+                        Path(src).read_bytes() if isinstance(src, (str, Path)) else bytes(src)
+                    )
+
+        def repo_exists(self, *, repo_id, repo_type):
+            return True
+
+        def repo_info(self, *, repo_id, repo_type, revision):
+            return SimpleNamespace(sha=SPACE_COMMIT)
+
+        def hf_hub_download(self, *, repo_id, repo_type, filename, revision):
+            out = tmp_path / "downloaded" / filename
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(uploaded[filename])
+            return str(out)
+
+    api = FakeHfApi()
+    pub = HuggingFacePublishHubClient(api_factory=lambda _token: api)
+    pub.replace_repository_files(
+        AccessToken("tok"),
+        repo_id=SPACE_ID,
+        files=(UploadFile.from_path("assets/cover.png", cover_file),),
+        commit_message="Upload cover",
+    )
+    assert pub.read_repository_file(
+        AccessToken("tok"),
+        repo_id=SPACE_ID,
+        commit=SPACE_COMMIT,
+        path="assets/cover.png",
+    ) == big_png
+
+    mp = HuggingFaceMarketplaceHubClient(api_factory=lambda: api)
+    cover_url = read_marketplace_cover(
+        mp, repo_id=SPACE_ID, commit=SPACE_COMMIT, path="assets/cover.png"
+    )
+    assert cover_url is not None and cover_url.startswith("data:image/webp;base64,")

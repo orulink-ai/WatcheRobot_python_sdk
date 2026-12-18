@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 from io import BytesIO
-from pathlib import PurePosixPath
 import xml.etree.ElementTree as ET
 
-from watcherobot.runtime.daemon.application.manifest import (
+from watcherobot.application.images import (
+    ALLOWED_IMAGE_FORMATS,
     MAX_APPLICATION_IMAGE_BYTES,
     MAX_APPLICATION_IMAGE_PIXELS,
+    is_safe_relative_posix_path,
 )
 
 from .ports import HubError, MarketplaceHubClient
@@ -19,23 +20,13 @@ MAX_CATALOG_ICON_BYTES = 2 * 1024 * 1024
 MAX_CATALOG_COVER_BYTES = 8 * 1024 * 1024
 MAX_COVER_THUMBNAIL_BYTES = 160 * 1024
 COVER_THUMBNAIL_MAX_EDGE = 640
-_COVER_SOURCE_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})
-
-
-def _is_safe_repo_path(path: str) -> bool:
-    return not (
-        not path
-        or PurePosixPath(path).is_absolute()
-        or any(part in {"", ".", ".."} for part in path.split("/"))
-        or any(ord(char) < 32 or ord(char) == 127 or char in '\\:*?"<>|' for char in path)
-    )
 
 
 def read_marketplace_icon(
     hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
 ) -> str | None:
     """Return image data, never a provider URL or a read outside the pinned tree."""
-    if not _is_safe_repo_path(path):
+    if not is_safe_relative_posix_path(path):
         return None
     try:
         data = hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
@@ -48,7 +39,7 @@ def read_marketplace_cover(
     hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
 ) -> str | None:
     """Return a bounded WebP cover thumbnail from the pinned reviewed revision."""
-    if not _is_safe_repo_path(path):
+    if not is_safe_relative_posix_path(path):
         return None
     try:
         data = hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
@@ -65,7 +56,7 @@ def cover_data_url(data: bytes) -> str | None:
 
     try:
         with Image.open(BytesIO(data)) as source:
-            if (source.format or "").upper() not in _COVER_SOURCE_FORMATS:
+            if (source.format or "").upper() not in ALLOWED_IMAGE_FORMATS:
                 return None
             width, height = source.size
             if width <= 0 or height <= 0 or width * height > MAX_APPLICATION_IMAGE_PIXELS:

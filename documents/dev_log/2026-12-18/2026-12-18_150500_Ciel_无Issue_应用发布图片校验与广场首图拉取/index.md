@@ -5,14 +5,14 @@
 - 创建时间及时区：2026-12-18 15:05:00 +08:00（Asia/Shanghai）
 - 建档作者：Ciel
 - 参与者：Ciel / Antigravity
-- 最后更新时间：2026-12-18 15:56:00 +08:00
+- 最后更新时间：2026-12-18 16:00:00 +08:00
 - 关联 Issue / 需求：无Issue（应用广场卡片预览与 SDK 应用上传图片支持）
 - 相关分支：`feat/app-images-and-marketplace-cover`
-- 关联 PR：待创建
-- 涉及模块：`src/watcherobot/runtime/daemon/application/manifest.py`、`src/watcherobot/distribution/{check.py,submit.py,marketplace.py,marketplace_icons.py,gitee_git.py,hf_marketplace.py,hf_publish.py,cli.py}`、`examples/sdk_media_lab/{app.json,assets/cover.png}`、`docs/application-marketplace/{distribution-contract.md,git-catalog.zh-CN.md}`、`tests/distribution/`
+- 关联 PR：https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/178
+- 涉及模块：`src/watcherobot/application/images.py`、`src/watcherobot/runtime/daemon/application/manifest.py`、`src/watcherobot/distribution/{check.py,submit.py,marketplace.py,marketplace_icons.py,gitee_git.py,hf_marketplace.py,hf_publish.py,cli.py}`、`examples/sdk_media_lab/{app.json,assets/cover.png}`、`docs/application-marketplace/{distribution-contract.md,git-catalog.zh-CN.md}`、`tests/distribution/`
 - 类型：功能
 - 任务状态：已完成
-- 交付状态：准备提交并创建 PR
+- 交付状态：已提交并推送 PR #178
 
 ## 背景与目标
 
@@ -113,3 +113,11 @@
 - 验证结果：134 项核心分发/清单/合同测试通过，29 个改动模块 `mypy` 0 error，`git diff --check` 通过；切出分支 `feat/app-images-and-marketplace-cover` 提交并创建 PR。
 - 相关材料：`tests/distribution/test_application_images.py`、`docs/application-marketplace/git-catalog.zh-CN.md`
 - 尚存问题：无阻断问题；后续可按需在 `WatcheRobot_client` 接入 `cover_data_url` 渲染卡片。
+
+### 2026-12-18 16:00:00 +08:00｜Ciel
+- 本次改动：完成 PR #178 Review 剩余结构与测试覆盖收尾：
+  1. 抽出共享模块 `src/watcherobot/application/images.py`，收口图片常量、安全相对路径校验与二进制解码校验，消除 `manifest.py` 职责混杂（Divergent Change）及与 `marketplace_icons.py`、`gitee_git.py`、`hf_*.py` 之间的常量/路径重复（Duplicated Code），同时保持守护进程与分发层边界清晰。
+  2. 在 `tests/distribution/test_application_images.py` 补齐 `GiteeRepository`、`HuggingFacePublishHubClient`、`HuggingFaceMarketplaceHubClient` 对 1～5 MiB 图片上传与读回/转码的适配器级单测。
+- 验证结果：284 项分发/清单/边界/文档测试全部通过，30 个改动模块 `mypy` 0 error，`git diff --check` 通过。
+- 相关材料：`src/watcherobot/application/images.py`、`tests/distribution/test_application_images.py`
+- 尚存问题：待等待 PR #178 CI 全量检查完成并人工合入。

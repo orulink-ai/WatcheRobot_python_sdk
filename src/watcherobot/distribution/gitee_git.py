@@ -22,6 +22,10 @@ from urllib3 import PoolManager, ProxyManager
 from urllib.request import getproxies, proxy_bypass
 import certifi
 
+from watcherobot.application.images import (
+    ALLOWED_IMAGE_SUFFIXES,
+    MAX_APPLICATION_IMAGE_BYTES,
+)
 from watcherobot.runtime.windows_paths import filesystem_path
 
 from .download import MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_FILES
@@ -43,8 +47,8 @@ _MAX_TRANSFER_BYTES = 256 * 1024 * 1024
 _MAX_CACHE_BYTES = 1024 * 1024 * 1024
 _FETCH_SECONDS = 180.0
 _MAX_FILE_BYTES = 1024 * 1024
-_MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024
-_IMAGE_FILE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+_MAX_IMAGE_FILE_BYTES = MAX_APPLICATION_IMAGE_BYTES
+_IMAGE_FILE_SUFFIXES = ALLOWED_IMAGE_SUFFIXES
 
 
 def default_git_cache_root() -> Path:
