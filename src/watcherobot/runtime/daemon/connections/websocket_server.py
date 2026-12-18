@@ -34,6 +34,7 @@ from watcherobot.runtime.daemon.pairing.protocol import (
     PairingProtocolError,
     build_hardware_hello_ack,
     build_hardware_hello_nack,
+    parse_device_mode,
     parse_device_session_end,
     parse_hardware_hello,
 )
@@ -47,6 +48,10 @@ HardwareHelloAuthorizer = Callable[
 DeviceDisconnectListener = Callable[[str], Awaitable[None] | None]
 DeviceSessionEndListener = Callable[
     [DeviceSessionEnd, str],
+    Awaitable[None] | None,
+]
+DeviceModeListener = Callable[
+    [str, str],
     Awaitable[None] | None,
 ]
 BusinessFrameListener = Callable[
@@ -81,6 +86,7 @@ class ExternalWebSocketServer:
         hardware_hello_authorizer: HardwareHelloAuthorizer | None = None,
         device_disconnect_listener: DeviceDisconnectListener | None = None,
         device_session_end_listener: DeviceSessionEndListener | None = None,
+        device_mode_listener: DeviceModeListener | None = None,
         business_frame_listener: BusinessFrameListener | None = None,
         external_disconnect_listener: ExternalDisconnectListener | None = None,
         hello_timeout_seconds: float = 5.0,
@@ -100,6 +106,7 @@ class ExternalWebSocketServer:
         self._hardware_hello_authorizer = hardware_hello_authorizer
         self._device_disconnect_listener = device_disconnect_listener
         self._device_session_end_listener = device_session_end_listener
+        self._device_mode_listener = device_mode_listener
         self._business_frame_listener = business_frame_listener
         self._external_disconnect_listener = external_disconnect_listener
         self._hello_timeout_seconds = hello_timeout_seconds
@@ -244,6 +251,15 @@ class ExternalWebSocketServer:
                     ):
                         await self._handle_device_session_end(connection, frame)
                         return
+                    if (
+                        connection.role is ExternalClientRole.DEVICE
+                        and self._is_control_message(
+                            frame,
+                            "sys.device.mode",
+                        )
+                    ):
+                        await self._handle_device_mode(connection, frame)
+                        continue
 
                     if self._business_frame_listener is not None:
                         result = self._business_frame_listener(
@@ -274,6 +290,50 @@ class ExternalWebSocketServer:
                 )
                 if inspect.isawaitable(result):
                     await result
+
+    async def _handle_device_mode(
+        self,
+        connection: ExternalConnection,
+        frame: str | bytes,
+    ) -> None:
+        try:
+            firmware_mode = parse_device_mode(frame)
+        except PairingProtocolError:
+            await connection.websocket.send(
+                json.dumps(
+                    {
+                        "type": "sys.nack",
+                        "code": 400,
+                        "data": {
+                            "type": "sys.device.mode",
+                            "error": "invalid_device_mode",
+                        },
+                    },
+                    separators=(",", ":"),
+                )
+            )
+            return
+
+        if self._device_mode_listener is not None:
+            result = self._device_mode_listener(
+                firmware_mode,
+                self._peer_ip(connection.websocket),
+            )
+            if inspect.isawaitable(result):
+                await result
+        await connection.websocket.send(
+            json.dumps(
+                {
+                    "type": "sys.ack",
+                    "code": 0,
+                    "data": {
+                        "type": "sys.device.mode",
+                        "firmware_mode": firmware_mode,
+                    },
+                },
+                separators=(",", ":"),
+            )
+        )
 
     async def _handle_device_session_end(
         self,

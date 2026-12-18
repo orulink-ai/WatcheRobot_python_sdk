@@ -188,6 +188,7 @@ class DaemonRuntime:
             if external_port_fallback and external_port == DEFAULT_EXTERNAL_PORT
             else ()
         )
+        self._device_firmware_mode: str | None = None
         self.external_server = ExternalWebSocketServer(
             host=external_host,
             port=external_port,
@@ -197,6 +198,7 @@ class DaemonRuntime:
             hardware_hello_authorizer=self._authorize_hardware_hello,
             device_disconnect_listener=self._device_disconnected,
             device_session_end_listener=self._device_session_ended,
+            device_mode_listener=self._device_mode_reported,
             business_frame_listener=self.face_tracking_preview.observe_frame,
             external_disconnect_listener=(self.face_tracking_preview.connection_lost),
             event_logger=self.logs.record,
@@ -668,6 +670,9 @@ class DaemonRuntime:
         peer_ip = self.device_pairing.expected_peer_ip
         device["reuniting"] = self.device_pairing.reuniting
         device["account_device_id"] = self.device_pairing.account_device_id
+        device["firmware_mode"] = (
+            self._device_firmware_mode if device["online"] else None
+        )
         device["preview_websocket_url"] = (
             f"ws://{peer_ip}:81/ws/face-track"
             if device["online"] and peer_ip is not None
@@ -686,6 +691,7 @@ class DaemonRuntime:
         hello: HardwareHello,
         peer_ip: str,
     ) -> None:
+        self._device_firmware_mode = None
         account_request = (
             self.device_pairing.current_request
             if self.device_pairing.account_device_id is not None
@@ -852,7 +858,21 @@ class DaemonRuntime:
             self.logs.record(f"Device binding forgotten ({reason})")
         return removed
 
+    async def _device_mode_reported(
+        self,
+        firmware_mode: str,
+        peer_ip: str,
+    ) -> None:
+        self._device_firmware_mode = firmware_mode
+        self.logs.record(
+            f"Device firmware mode reported (peer_ip={peer_ip}, firmware_mode={firmware_mode})"
+        )
+        snapshot = dict(self.device_pairing.snapshot())
+        snapshot["firmware_mode"] = firmware_mode if snapshot.get("online") else None
+        await self._publish_device_state(snapshot)
+
     async def _device_disconnected(self, _peer_ip: str) -> None:
+        self._device_firmware_mode = None
         if self.device_pairing.state is not DevicePairingState.CONNECTED:
             return
         self.device_pairing.device_disconnected(now=self._clock())
@@ -871,6 +891,7 @@ class DaemonRuntime:
         message: DeviceSessionEnd,
         _peer_ip: str,
     ) -> None:
+        self._device_firmware_mode = None
         account_session = self.device_pairing.account_device_id is not None
         self.device_pairing.end_device_session(
             pair_request_id=message.pair_request_id,
