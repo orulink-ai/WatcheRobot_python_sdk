@@ -35,7 +35,7 @@ def test_submit_accepts_valid_icon_above_one_mib(tmp_path, side):
     Image.frombytes("RGB", (side, side), pixels).save(output, format="PNG")
     (tmp_path / "icon.png").write_bytes(output.getvalue())
     assert check_application(tmp_path, watcherobot_version="0.1.1a3").icon == "icon.png"
-    files = {path: (tmp_path / path).read_bytes() for path in ("app.json", "icon.png")}
+    files = {path: (tmp_path / path).read_bytes() for path in ("app.json", "icon.png", "cover.png")}
     source_tree = tree(files)
     blobs = {item["sha"]: files[item["path"]] for item in source_tree["tree"]}
 

@@ -8,5 +8,6 @@
   "supported_host_platforms": ["windows"],
   "description": "Validate WatcheRobot motion, lighting, animation, camera, audio, RTC, and resource lifecycle from one local dashboard.",
   "author": "Orulink AI",
-  "icon": "icon.svg"
+  "icon": "icon.svg",
+  "images": ["assets/cover.png"]
 }

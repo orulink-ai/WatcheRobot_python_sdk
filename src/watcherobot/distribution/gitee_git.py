@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Protocol, cast
 
 from dulwich.client import HttpGitClient
@@ -22,6 +22,10 @@ from urllib3 import PoolManager, ProxyManager
 from urllib.request import getproxies, proxy_bypass
 import certifi
 
+from watcherobot.application.images import (
+    ALLOWED_IMAGE_SUFFIXES,
+    MAX_APPLICATION_IMAGE_BYTES,
+)
 from watcherobot.runtime.windows_paths import filesystem_path
 
 from .download import MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_FILES
@@ -43,6 +47,8 @@ _MAX_TRANSFER_BYTES = 256 * 1024 * 1024
 _MAX_CACHE_BYTES = 1024 * 1024 * 1024
 _FETCH_SECONDS = 180.0
 _MAX_FILE_BYTES = 1024 * 1024
+_MAX_IMAGE_FILE_BYTES = MAX_APPLICATION_IMAGE_BYTES
+_IMAGE_FILE_SUFFIXES = ALLOWED_IMAGE_SUFFIXES
 
 
 def default_git_cache_root() -> Path:
@@ -216,9 +222,14 @@ class GiteeGitRepository:
                     if item is None:
                         raise HubFileNotFound("Gitee source file was not found")
                     blob = cast(Blob, repo[item[2]])
-                    if len(blob.data) > _MAX_FILE_BYTES:
+                    limit = (
+                        _MAX_IMAGE_FILE_BYTES
+                        if PurePosixPath(path).suffix.lower() in _IMAGE_FILE_SUFFIXES
+                        else _MAX_FILE_BYTES
+                    )
+                    if len(blob.data) > limit:
                         raise HubInvalidResponse(
-                            "Gitee metadata file exceeds size limit"
+                            "Gitee file exceeds size limit"
                         )
                     return bytes(blob.data)
         except Timeout:

@@ -1,32 +1,95 @@
-"""Bounded, optional icons read through the selected marketplace provider."""
+"""Bounded, optional icons and covers read through the selected marketplace provider."""
 
 from __future__ import annotations
 
 import base64
-from pathlib import PurePosixPath
+from io import BytesIO
 import xml.etree.ElementTree as ET
+
+from watcherobot.application.images import (
+    is_safe_relative_posix_path,
+    validate_application_image_bytes,
+)
 
 from .ports import HubError, MarketplaceHubClient
 
 MAX_ICON_BYTES = 256 * 1024
 MAX_CATALOG_ICON_BYTES = 2 * 1024 * 1024
+MAX_CATALOG_COVER_BYTES = 8 * 1024 * 1024
+MAX_COVER_THUMBNAIL_BYTES = 160 * 1024
+COVER_THUMBNAIL_MAX_EDGE = 640
+
+
+def _read_safe_repo_file(
+    hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
+) -> bytes | None:
+    if not is_safe_relative_posix_path(path):
+        return None
+    try:
+        return hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
+    except HubError:
+        return None
 
 
 def read_marketplace_icon(
     hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
 ) -> str | None:
     """Return image data, never a provider URL or a read outside the pinned tree."""
-    if (
-        not path or PurePosixPath(path).is_absolute()
-        or any(part in {"", ".", ".."} for part in path.split("/"))
-        or any(ord(char) < 32 or char in '\\:*?"<>|' for char in path)
+    data = _read_safe_repo_file(hub, repo_id=repo_id, commit=commit, path=path)
+    return image_data_url(data) if data is not None else None
+
+
+def read_marketplace_cover(
+    hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
+) -> str | None:
+    """Return a bounded WebP cover thumbnail from the pinned reviewed revision."""
+    data = _read_safe_repo_file(hub, repo_id=repo_id, commit=commit, path=path)
+    return cover_data_url(data) if data is not None else None
+
+
+def cover_data_url(data: bytes) -> str | None:
+    """Decode and resize a validated cover image into a bounded WebP data URL."""
+    try:
+        validate_application_image_bytes(data, label="cover")
+    except ValueError:
+        return None
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        with Image.open(BytesIO(data)) as source:
+            image = ImageOps.exif_transpose(source)
+            has_alpha = image.mode in {"RGBA", "LA", "PA", "RGBa"} or (
+                image.mode == "P" and "transparency" in image.info
+            )
+            normalized = image.convert("RGBA" if has_alpha else "RGB")
+    except (
+        OSError,
+        UnidentifiedImageError,
+        ValueError,
+        Image.DecompressionBombError,
     ):
         return None
-    try:
-        data = hub.read_repository_file(repo_id=repo_id, commit=commit, path=path)
-    except HubError:
-        return None
-    return image_data_url(data)
+
+    for max_edge, qualities in (
+        (COVER_THUMBNAIL_MAX_EDGE, (80, 65, 50)),
+        (480, (60, 45)),
+    ):
+        candidate = normalized.copy()
+        if max(candidate.size) > max_edge:
+            candidate.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        for quality in qualities:
+            output = BytesIO()
+            try:
+                candidate.save(output, format="WEBP", quality=quality, method=4)
+            except (OSError, ValueError):
+                return None
+            encoded = output.getvalue()
+            if encoded and len(encoded) <= MAX_COVER_THUMBNAIL_BYTES:
+                return (
+                    "data:image/webp;base64,"
+                    + base64.b64encode(encoded).decode("ascii")
+                )
+    return None
 
 
 def image_data_url(data: bytes) -> str | None:

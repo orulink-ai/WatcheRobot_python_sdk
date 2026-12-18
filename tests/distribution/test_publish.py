@@ -68,13 +68,13 @@ def test_publish_only_uploads_source_and_returns_immutable_commit(
         "resolving_commit",
     ]
     paths = {item.path_in_repo for item in hub.uploaded_files}
-    assert paths == {"README.md", "app.json", "app.py", "icon.png"}
+    assert paths == {"README.md", "app.json", "app.py", "icon.png", "cover.png"}
     assert ".env" not in paths
     assert "index.html" not in paths
 
 
 def test_publish_does_not_require_storefront_metadata(tmp_path: Path) -> None:
-    write_application(tmp_path, description="", author="", icon="")
+    write_application(tmp_path, description="", author="", icon="", images=[])
     hub = FakePublishHub()
 
     result = _publish(tmp_path, hub)

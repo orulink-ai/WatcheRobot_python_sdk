@@ -8,6 +8,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from watcherobot.application.images import (
+    parse_application_images,
+    validate_local_application_image,
+)
 from watcherobot.firmware.contract import FirmwareError, FirmwareRequirement
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -33,10 +37,11 @@ _V1_REQUIRED_FIELDS = frozenset(
 _V2_REQUIRED_FIELDS = _V1_REQUIRED_FIELDS | frozenset(
     {"supported_host_platforms"}
 )
-_OPTIONAL_FIELDS = frozenset({"description", "author", "icon", "requires_firmware"})
+_OPTIONAL_FIELDS = frozenset({"description", "author", "icon", "images", "requires_firmware"})
 _ALLOWED_FIELDS = _V2_REQUIRED_FIELDS | _OPTIONAL_FIELDS
 _V3_REQUIRED_FIELDS = (_V2_REQUIRED_FIELDS - {"requires_watcherobot"}) | {"requires_sdk", "requires_daemon"}
 _SUPPORTED_HOST_PLATFORMS = frozenset({"windows", "macos"})
+_UNSET = object()
 
 
 class ApplicationManifestError(ValueError):
@@ -83,6 +88,7 @@ class ApplicationManifestMetadata:
     description: str = ""
     author: str = ""
     icon: str = ""
+    images: tuple[str, ...] = ()
     requires_firmware: FirmwareRequirement | None = None
 
     def supports_watcherobot(self, version: str) -> bool:
@@ -111,6 +117,7 @@ class ApplicationManifestMetadata:
             "description": self.description,
             "author": self.author,
             "icon": self.icon,
+            "images": list(self.images),
         }
         if self.schema_version == 3:
             result["requires_sdk"] = result.pop("requires_watcherobot")
@@ -134,6 +141,7 @@ class ApplicationManifest:
     description: str = ""
     author: str = ""
     icon: str = ""
+    images: tuple[str, ...] = ()
     requires_firmware: FirmwareRequirement | None = None
 
     @classmethod
@@ -185,6 +193,14 @@ class ApplicationManifest:
             if not icon_path.is_file():
                 raise ApplicationManifestError(f"icon does not exist: {icon}")
 
+        if not daemon:
+            for image in metadata.images:
+                validate_local_application_image(
+                    application_root,
+                    image,
+                    error_type=ApplicationManifestError,
+                )
+
         return cls(
             schema_version=metadata.schema_version,
             app_id=metadata.app_id,
@@ -198,6 +214,7 @@ class ApplicationManifest:
             description=metadata.description,
             author=metadata.author,
             icon=icon,
+            images=metadata.images,
             requires_firmware=metadata.requires_firmware,
         )
 
@@ -329,6 +346,7 @@ def _metadata_from_payload(
         payload.get("supported_host_platforms"),
         schema_version=schema_version,
     )
+    images = _parse_images(payload.get("images", _UNSET))
 
     if watcherobot_version is not None and not _watcherobot_requirement_contains(
         requires_watcherobot,
@@ -352,7 +370,14 @@ def _metadata_from_payload(
         description=str(payload.get("description") or "").strip(),
         author=str(payload.get("author") or "").strip(),
         icon=str(payload.get("icon") or "").strip(),
+        images=images,
     )
+
+
+def _parse_images(value: object) -> tuple[str, ...]:
+    if value is _UNSET:
+        return ()
+    return parse_application_images(value, error_type=ApplicationManifestError)
 
 
 def _parse_supported_host_platforms(

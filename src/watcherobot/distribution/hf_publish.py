@@ -16,6 +16,7 @@ from huggingface_hub import (
 from huggingface_hub.errors import HfHubHTTPError
 
 from watcherobot import __version__
+from .hf_marketplace import read_bounded_hf_file
 
 from .ports import (
     AccessToken,
@@ -154,11 +155,7 @@ class HuggingFacePublishHubClient:
                 filename=path,
                 revision=commit,
             )
-            if not isinstance(downloaded, str):
-                raise HubInvalidResponse(
-                    "Hugging Face source download returned an invalid path"
-                )
-            return Path(downloaded).read_bytes()
+            return read_bounded_hf_file(downloaded, allow_oversize_sentinel=True)
         except HubInvalidResponse:
             raise
         except Exception as exc:

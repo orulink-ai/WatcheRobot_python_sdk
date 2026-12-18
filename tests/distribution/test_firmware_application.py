@@ -86,12 +86,13 @@ def test_submission_uses_the_existing_application_catalog(
     tmp_path, monkeypatch, required
 ):
     from tests.distribution.test_install import _write_source_v3
-    from tests.distribution._publishing_fakes import FakePublishHub
+    from tests.distribution._publishing_fakes import FakePublishHub, SAMPLE_COVER_BYTES
     from tests.distribution.test_submit import _submit
     from watcherobot.firmware.platforms import FirmwarePlatform
 
     project = tmp_path / "project"
     _write_source_v3(project)
+    (project / "cover.png").write_bytes(SAMPLE_COVER_BYTES)
     path = project / "app.json"
     value = json.loads(path.read_bytes())
     value.update(
@@ -99,6 +100,7 @@ def test_submission_uses_the_existing_application_catalog(
         description="Demo",
         author="Developer",
         icon="",
+        images=["cover.png"],
         requires_firmware={"mode": "not_required"},
     )
     if required:

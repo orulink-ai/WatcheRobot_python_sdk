@@ -6,6 +6,7 @@
       "README.md",
       "app.json",
       "app.py",
+      "assets/cover.png",
       "assets/sample_speech.wav",
       "icon.svg",
       "service.py",

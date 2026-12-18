@@ -169,6 +169,7 @@ def test_download_validates_in_isolation_then_delivers_exact_source(
             "description": "Download fixture",
             "author": "Developer",
             "icon": "",
+            "images": [],
         },
     }
     assert sorted(

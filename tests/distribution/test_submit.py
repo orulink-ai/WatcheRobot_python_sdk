@@ -78,6 +78,7 @@ def test_submit_uses_published_snapshot_and_never_uploads_source(
         "head",
         "read_repository_file",
         "read_repository_file",
+        "read_repository_file",
         "read_catalog",
         "list_prs",
         "create_pr",
@@ -106,9 +107,14 @@ def test_submit_uses_published_snapshot_and_never_uploads_source(
     assert "| Author | Developer |" in description
     assert "| Host platforms | Windows, macOS |" in description
     assert "| Icon | `icon.png` |" in description
+    assert "| Images | `cover.png` |" in description
     assert (
         "![Application icon](https://huggingface.co/spaces/"
         f"{SPACE_ID}/resolve/{SPACE_COMMIT}/icon.png)"
+    ) in description
+    assert (
+        "![Application cover](https://huggingface.co/spaces/"
+        f"{SPACE_ID}/resolve/{SPACE_COMMIT}/cover.png)"
     ) in description
     assert f"[View fixed source]({result.source_url})" in description
 
@@ -128,12 +134,16 @@ def test_submit_can_target_an_explicit_published_commit(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("missing_field", ["description", "author"])
+@pytest.mark.parametrize(
+    ("missing_field", "empty_value"),
+    [("description", ""), ("author", ""), ("images", [])],
+)
 def test_submit_requires_complete_storefront_metadata_before_remote_calls(
     tmp_path: Path,
     missing_field: str,
+    empty_value: object,
 ) -> None:
-    write_application(tmp_path, **{missing_field: ""})
+    write_application(tmp_path, **{missing_field: empty_value})
     credentials = FakeCredentialStore(AccessToken("token"))
     identity_hub = FakeIdentityHub()
     hub = FakePublishHub()
@@ -166,6 +176,7 @@ def test_submit_allows_missing_icon_and_uses_default_display(
     assert result.pr_status == "pending"
     assert [name for name, _ in hub.calls] == [
         "head",
+        "read_repository_file",
         "read_repository_file",
         "read_catalog",
         "list_prs",
