@@ -93,6 +93,9 @@ _HELLO_DATA_FIELDS = frozenset(
 )
 _SESSION_END_FIELDS = frozenset({"type", "code", "data"})
 _SESSION_END_DATA_FIELDS = frozenset({"pair_request_id", "reason"})
+_DEVICE_MODE_FIELDS = frozenset({"type", "code", "data"})
+_DEVICE_MODE_DATA_FIELDS = frozenset({"firmware_mode"})
+SUPPORTED_FIRMWARE_MODES = frozenset({"ai-chat", "desktop-link"})
 _SENSITIVE_FIELDS = frozenset({"pairing_code", "session_token"})
 
 
@@ -465,6 +468,26 @@ def parse_device_session_end(payload: RawPayload) -> DeviceSessionEnd:
     )
 
 
+def parse_device_mode(payload: RawPayload) -> str:
+    """Parse a post-hello hardware firmware_mode identity notification."""
+
+    message = _decode_object(payload, max_bytes=MAX_HELLO_PAYLOAD_BYTES)
+    _require_exact_fields(message, _DEVICE_MODE_FIELDS)
+    _require_literal(message, "type", "sys.device.mode")
+    if type(message.get("code")) is not int or message["code"] != 0:
+        raise PairingProtocolError("code must be integer zero")
+
+    data = message.get("data")
+    if not isinstance(data, Mapping):
+        raise PairingProtocolError("data must be a JSON object")
+    data = dict(data)
+    _require_exact_fields(data, _DEVICE_MODE_DATA_FIELDS)
+    firmware_mode = _require_string(data, "firmware_mode")
+    if firmware_mode not in SUPPORTED_FIRMWARE_MODES:
+        raise PairingProtocolError(f"firmware_mode is unsupported: {firmware_mode}")
+    return firmware_mode
+
+
 def redact_sensitive_fields(value: Any) -> Any:
     """Return a detached copy safe for diagnostics and structured logs."""
 
@@ -657,14 +680,20 @@ def build_hardware_hello_nack(
 def build_device_state_event(
     snapshot: Mapping[str, object],
 ) -> dict[str, object]:
-    expected_fields = {
+    required_fields = {
         "state",
         "online",
         "mode",
         "request_id",
         "last_error",
     }
-    _require_exact_fields(snapshot, expected_fields)
+    allowed_fields = required_fields | {"firmware_mode"}
+    missing = sorted(required_fields - set(snapshot.keys()))
+    unknown = sorted(set(snapshot.keys()) - allowed_fields)
+    if missing:
+        raise PairingProtocolError(f"missing required fields: {', '.join(missing)}")
+    if unknown:
+        raise PairingProtocolError(f"unknown fields: {', '.join(unknown)}")
     return {
         "type": "daemon.device.state",
         "code": 0,
