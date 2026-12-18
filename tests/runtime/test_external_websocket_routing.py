@@ -139,17 +139,17 @@ def test_external_connection_requires_one_valid_role_declaration() -> None:
             unregistered = await connect(server.url)
             await unregistered.send(b"\x01\x02")
             await asyncio.wait_for(unregistered.wait_closed(), timeout=1)
-            assert unregistered.close_code == server.CLOSE_ROLE_REQUIRED
+            assert unregistered.protocol.close_code == server.CLOSE_ROLE_REQUIRED
 
             invalid = await connect(server.url)
             await invalid.send(_hello("application"))
             await asyncio.wait_for(invalid.wait_closed(), timeout=1)
-            assert invalid.close_code == server.CLOSE_INVALID_ROLE
+            assert invalid.protocol.close_code == server.CLOSE_INVALID_ROLE
 
             duplicate = await _connect_as(server, "desktop")
             await duplicate.send(_hello("desktop"))
             await asyncio.wait_for(duplicate.wait_closed(), timeout=1)
-            assert duplicate.close_code == server.CLOSE_ROLE_LOCKED
+            assert duplicate.protocol.close_code == server.CLOSE_ROLE_LOCKED
         finally:
             await server.stop()
 
@@ -176,7 +176,7 @@ def test_external_connection_requires_hello_within_configured_deadline() -> None
                 },
             }
             await asyncio.wait_for(client.wait_closed(), timeout=1)
-            assert client.close_code == server.CLOSE_ROLE_REQUIRED
+            assert client.protocol.close_code == server.CLOSE_ROLE_REQUIRED
         finally:
             await client.close()
             await server.stop()
@@ -211,7 +211,7 @@ def test_hardware_hello_rejects_legacy_metadata_without_fallback() -> None:
                 },
             }
             await device.wait_closed()
-            assert device.close_code == server.CLOSE_PAIRING_SESSION_REQUIRED
+            assert device.protocol.close_code == server.CLOSE_PAIRING_SESSION_REQUIRED
             assert server.registry.online_count(ExternalClientRole.DEVICE) == 0
         finally:
             await device.close()
@@ -294,7 +294,7 @@ def test_device_session_end_is_acknowledged_and_not_routed() -> None:
                 "data": {"type": "sys.device.session.end"},
             }
             await asyncio.wait_for(device.wait_closed(), timeout=1)
-            assert device.close_code == 1000
+            assert device.protocol.close_code == 1000
             assert ended and ended[0][:2] == (
                 "21a9dbf05ea3443480e62076f79a3b12",
                 "mode_exit",
@@ -308,6 +308,37 @@ def test_device_session_end_is_acknowledged_and_not_routed() -> None:
         finally:
             await desktop.close()
             await device.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_only_silent_hardware_is_disconnected(monkeypatch) -> None:
+    monkeypatch.setattr(ExternalWebSocketServer, "DEVICE_PING_INTERVAL", 0.05)
+    monkeypatch.setattr(ExternalWebSocketServer, "DEVICE_PING_TIMEOUT", 0.25)
+
+    async def scenario() -> None:
+        lost = asyncio.Event()
+        server = ExternalWebSocketServer(
+            host="127.0.0.1", port=0, hardware_hello_authorizer=_allow_hardware,
+            device_disconnect_listener=lambda peer: lost.set(),
+        )
+        await server.start()
+        desktop = await _connect_as(server, "desktop")
+        device = await _connect_as(server, "hardware")
+        try:
+            desktop.transport.pause_reading()
+            await asyncio.sleep(0.55)
+            assert not lost.is_set()
+            device.transport.pause_reading()
+            await asyncio.wait_for(lost.wait(), timeout=2)
+            desktop.transport.resume_reading()
+            await asyncio.wait_for(await desktop.ping(), timeout=1)
+        finally:
+            desktop.transport.resume_reading()
+            device.transport.resume_reading()
+            await device.close()
+            await desktop.close()
             await server.stop()
 
     asyncio.run(scenario())

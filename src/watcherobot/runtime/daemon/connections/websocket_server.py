@@ -76,6 +76,9 @@ class ExternalWebSocketServer:
     CLOSE_PAIRING_PROTOCOL_MISMATCH = 4413
     CLOSE_DESKTOP_LOOPBACK_REQUIRED = 4414
 
+    DEVICE_PING_INTERVAL = 3.0
+    DEVICE_PING_TIMEOUT = 5.0
+
     def __init__(
         self,
         *,
@@ -189,7 +192,26 @@ class ExternalWebSocketServer:
             server.close()
             await server.wait_closed()
 
+    @staticmethod
+    async def _probe_device(websocket: ServerConnection) -> None:
+        pong = await websocket.ping()
+        await pong
+
+    async def _watch_device(self, websocket: ServerConnection) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.DEVICE_PING_INTERVAL)
+                await asyncio.wait_for(self._probe_device(websocket), self.DEVICE_PING_TIMEOUT)
+        except asyncio.TimeoutError:
+            # A silent peer cannot complete a graceful close. Release the device
+            # through the normal connection handler without another close timeout.
+            self._record_connection_event("Device WebSocket ping timeout")
+            websocket.transport.abort()
+        except ConnectionClosed:
+            pass
+
     async def _handle_connection(self, websocket: ServerConnection) -> None:
+        watchdog = None
         connection = self.registry.add(websocket)
         self._record_connection_event(f"WebSocket connection opened (peer_ip={self._peer_ip(websocket)})")
         try:
@@ -222,6 +244,9 @@ class ExternalWebSocketServer:
                         f"Client hello not accepted (peer_ip={self._peer_ip(websocket)})"
                     )
                     return
+
+                if connection.role is ExternalClientRole.DEVICE:
+                    watchdog = asyncio.create_task(self._watch_device(websocket))
 
                 async for frame in websocket:
                     if self._is_control_message(frame, "sys.client.hello"):
@@ -272,6 +297,9 @@ class ExternalWebSocketServer:
             except ConnectionClosed:
                 pass
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
+                await asyncio.gather(watchdog, return_exceptions=True)
             removed = self.registry.remove(websocket)
             if (
                 removed is not None
