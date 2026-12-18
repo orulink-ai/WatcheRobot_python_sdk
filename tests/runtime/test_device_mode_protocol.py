@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -46,8 +47,11 @@ def test_parse_device_mode_rejects_invalid_payloads(payload: dict[str, object]) 
         parse_device_mode(json.dumps(payload))
 
 
-@pytest.mark.asyncio
-async def test_daemon_runtime_tracks_and_clears_device_firmware_mode(tmp_path) -> None:
+def test_daemon_runtime_tracks_and_clears_device_firmware_mode(tmp_path) -> None:
+    asyncio.run(_check_firmware_mode(tmp_path))
+
+
+async def _check_firmware_mode(tmp_path) -> None:
     runtime = DaemonRuntime(
         application_dir=tmp_path,
         current_app=None,
