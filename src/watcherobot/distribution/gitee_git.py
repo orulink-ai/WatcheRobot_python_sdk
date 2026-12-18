@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Protocol, cast
 
 from dulwich.client import HttpGitClient
@@ -43,6 +43,8 @@ _MAX_TRANSFER_BYTES = 256 * 1024 * 1024
 _MAX_CACHE_BYTES = 1024 * 1024 * 1024
 _FETCH_SECONDS = 180.0
 _MAX_FILE_BYTES = 1024 * 1024
+_MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024
+_IMAGE_FILE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 
 
 def default_git_cache_root() -> Path:
@@ -216,9 +218,14 @@ class GiteeGitRepository:
                     if item is None:
                         raise HubFileNotFound("Gitee source file was not found")
                     blob = cast(Blob, repo[item[2]])
-                    if len(blob.data) > _MAX_FILE_BYTES:
+                    limit = (
+                        _MAX_IMAGE_FILE_BYTES
+                        if PurePosixPath(path).suffix.lower() in _IMAGE_FILE_SUFFIXES
+                        else _MAX_FILE_BYTES
+                    )
+                    if len(blob.data) > limit:
                         raise HubInvalidResponse(
-                            "Gitee metadata file exceeds size limit"
+                            "Gitee file exceeds size limit"
                         )
                     return bytes(blob.data)
         except Timeout:

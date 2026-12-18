@@ -19,7 +19,12 @@ from .catalog_submission import (
 )
 from .events import ErrorCode, EventSink, ProgressEvent
 from .providers import get_provider
-from .marketplace_icons import MAX_CATALOG_ICON_BYTES, read_marketplace_icon
+from .marketplace_icons import (
+    MAX_CATALOG_COVER_BYTES,
+    MAX_CATALOG_ICON_BYTES,
+    read_marketplace_cover,
+    read_marketplace_icon,
+)
 from .ports import HubError, HubInvalidResponse, HubRateLimitError, MarketplaceHubClient
 
 
@@ -58,6 +63,8 @@ class MarketplaceApplication:
     supported_host_platforms: tuple[str, ...] = ()
     host_compatible: bool = False
     icon_data_url: str | None = None
+    images: tuple[str, ...] = ()
+    cover_data_url: str | None = None
     requires_firmware: dict[str, object] | None = None
 
     @classmethod
@@ -87,6 +94,7 @@ class MarketplaceApplication:
             description=metadata.description,
             author=metadata.author,
             icon=metadata.icon,
+            images=metadata.images,
             compatible=(SpecifierSet(metadata.application_protocol).contains('1') if metadata.schema_version == 3 else metadata.supports_watcherobot(watcherobot_version)),
             host_compatible=metadata.supports_current_host_platform(),
         )
@@ -106,6 +114,7 @@ class MarketplaceApplication:
             "description": self.description,
             "author": self.author,
             "icon": self.icon,
+            "images": list(self.images),
             "compatible": self.compatible,
             "host_compatible": self.host_compatible,
         }
@@ -113,6 +122,8 @@ class MarketplaceApplication:
             result["requires_firmware"] = self.requires_firmware
         if self.icon_data_url is not None:
             result["icon_data_url"] = self.icon_data_url
+        if self.cover_data_url is not None:
+            result["cover_data_url"] = self.cover_data_url
         return result
 
 
@@ -176,6 +187,7 @@ def load_official_marketplace(
     applications: list[MarketplaceApplication] = []
     seen_app_ids: set[str] = set()
     icon_budget = MAX_CATALOG_ICON_BYTES
+    cover_budget = MAX_CATALOG_COVER_BYTES
     for entry in entries:
         source_details: dict[str, object] = {
             "repo_id": entry.repo_id,
@@ -242,6 +254,16 @@ def load_official_marketplace(
             if icon is not None and len(icon) <= icon_budget:
                 application = replace(application, icon_data_url=icon)
                 icon_budget -= len(icon)
+        if metadata.images and cover_budget >= 256:
+            cover = read_marketplace_cover(
+                hub,
+                repo_id=entry.repo_id,
+                commit=entry.commit,
+                path=metadata.images[0],
+            )
+            if cover is not None and len(cover) <= cover_budget:
+                application = replace(application, cover_data_url=cover)
+                cover_budget -= len(cover)
         applications.append(application)
 
     return OfficialMarketplace(

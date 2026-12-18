@@ -32,6 +32,7 @@ from .ports import (
 _FULL_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 _METADATA_REMOVE_ATTEMPTS = 5
 _METADATA_REMOVE_DELAY_SECONDS = 0.1
+_MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024
 PublicApiFactory = Callable[[], Any]
 
 
@@ -217,11 +218,17 @@ def _read_downloaded_file(value: object) -> bytes:
             "Hugging Face download returned an invalid local path"
         )
     try:
-        return Path(value).read_bytes()
+        with Path(value).open("rb") as stream:
+            data = stream.read(_MAX_SINGLE_FILE_BYTES + 1)
     except OSError as exc:
         raise HubInvalidResponse(
             "Hugging Face downloaded file cannot be read"
         ) from exc
+    if len(data) > _MAX_SINGLE_FILE_BYTES:
+        raise HubInvalidResponse(
+            "Hugging Face downloaded file exceeds size limit"
+        )
+    return data
 
 
 def _require_exact_space_commit(

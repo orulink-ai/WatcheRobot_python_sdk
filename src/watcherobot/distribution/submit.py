@@ -10,6 +10,7 @@ from watcherobot.runtime.daemon.application.manifest import (
     ApplicationManifestError,
     ApplicationManifestMetadata,
     parse_application_manifest,
+    validate_application_image_bytes,
 )
 
 from .catalog_submission import (
@@ -42,6 +43,7 @@ _SUBMIT_REQUIRED_METADATA = (
     "description",
     "author",
     "supported_host_platforms",
+    "images",
 )
 
 
@@ -215,6 +217,32 @@ def submit_application(
                 exc,
                 details=source_details,
             )
+    for image_path in remote_application.images:
+        try:
+            image_data = publish_hub.read_repository_file(
+                token,
+                repo_id=repo_id,
+                commit=revision.commit,
+                path=image_path,
+            )
+        except HubError as exc:
+            raise _remote_error(
+                f"Unable to read Application image '{image_path}' from the published commit",
+                exc,
+                details=source_details,
+            )
+        try:
+            validate_application_image_bytes(
+                image_data,
+                label=f"Published image '{image_path}'",
+                expected_path=image_path,
+            )
+        except ApplicationManifestError as exc:
+            raise SubmitError(
+                ErrorCode.APP_MANIFEST_INVALID,
+                str(exc),
+                details=source_details,
+            ) from exc
 
     events.emit(
         ProgressEvent(
@@ -366,15 +394,24 @@ def _catalog_pull_request_description(
     commit: str,
     source_url: str,
 ) -> str:
+    raw_segment = "resolve" if provider == "huggingface" else "raw"
+    repo_base = get_provider(provider).repository_url(repo_id)
     icon_preview = ""
     icon_value = "Default WatcherRobot icon"
     if application.icon:
-        icon_url = (
-            f"{get_provider(provider).repository_url(repo_id)}/{'resolve' if provider == 'huggingface' else 'raw'}/{commit}/"
-            f"{quote(application.icon, safe='/')}"
-        )
+        icon_url = f"{repo_base}/{raw_segment}/{commit}/{quote(application.icon, safe='/')}"
         icon_preview = f"![Application icon]({icon_url})\n\n"
         icon_value = f"`{_markdown_table_text(application.icon)}`"
+    images_value = (
+        ", ".join(f"`{_markdown_table_text(path)}`" for path in application.images)
+        or "None"
+    )
+    image_previews = "\n\n".join(
+        f"![{'Application cover' if index == 0 else f'Application image {index + 1}'}]"
+        f"({repo_base}/{raw_segment}/{commit}/{quote(path, safe='/')})"
+        for index, path in enumerate(application.images)
+    )
+    gallery_section = f"\n\n## Preview images\n\n{image_previews}" if image_previews else ""
     dependencies = (
         ", ".join(f"`{dependency}`" for dependency in application.dependencies)
         or "None"
@@ -400,6 +437,7 @@ def _catalog_pull_request_description(
         ),
         ("Dependencies", dependencies),
         ("Icon", icon_value),
+        ("Images", images_value),
     )
     table = "\n".join(
         ["| Field | Value |", "| --- | --- |"]
@@ -408,7 +446,8 @@ def _catalog_pull_request_description(
     return (
         "# Application review\n\n"
         f"{icon_preview}"
-        f"{table}\n\n"
+        f"{table}"
+        f"{gallery_section}\n\n"
         f"[View fixed source]({source_url})\n\n"
         f"Space: `{repo_id}`  \n"
         f"Commit: `{commit}`"

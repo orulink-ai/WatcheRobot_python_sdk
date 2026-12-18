@@ -390,22 +390,22 @@ def _run_application_check(args: argparse.Namespace) -> int:
     if event_writer is not None:
         event_writer.emit(ResultEvent(data=result.to_dict()))
     else:
-        _print_labeled_block(
-            "Application validated",
+        fields: list[tuple[str, str]] = [
+            ("Name", result.name),
+            ("ID", result.app_id),
+            ("Version", result.version),
+            ("SDK requirement", result.requires_watcherobot),
+            ("Dependencies", _format_dependencies(result.dependencies)),
             (
-                ("Name", result.name),
-                ("ID", result.app_id),
-                ("Version", result.version),
-                ("SDK requirement", result.requires_watcherobot),
-                ("Dependencies", _format_dependencies(result.dependencies)),
-                (
-                    "Host platforms",
-                    _format_host_platforms(result.supported_host_platforms),
-                ),
-                ("Author", result.author or "Not specified"),
-                ("Description", result.description or "Not specified"),
+                "Host platforms",
+                _format_host_platforms(result.supported_host_platforms),
             ),
-        )
+            ("Author", result.author or "Not specified"),
+            ("Description", result.description or "Not specified"),
+        ]
+        if result.images:
+            fields.append(("Images", ", ".join(result.images)))
+        _print_labeled_block("Application validated", tuple(fields))
     return ExitCode.SUCCESS
 
 
@@ -844,30 +844,30 @@ def _print_marketplace_details(result: OfficialMarketplace) -> None:
     for index, application in enumerate(result.applications, start=1):
         if index > 1:
             print()
-        _print_labeled_block(
-            f"{index}. {application.name}",
+        details_fields: list[tuple[str, str]] = [
+            ("ID", application.app_id),
+            ("Version", application.version),
             (
-                ("ID", application.app_id),
-                ("Version", application.version),
-                (
-                    "Compatibility",
-                    "Compatible" if application.compatible else "Incompatible",
-                ),
-                ("SDK requirement", application.requires_watcherobot),
-                (
-                    "Dependencies",
-                    _format_dependencies(application.dependencies),
-                ),
-                (
-                    "Host platforms",
-                    _format_host_platforms(application.supported_host_platforms),
-                ),
-                ("Author", application.author or "Not specified"),
-                ("Description", application.description or "Not specified"),
-                ("Source", application.source_url),
-                ("Commit", application.commit),
+                "Compatibility",
+                "Compatible" if application.compatible else "Incompatible",
             ),
-        )
+            ("SDK requirement", application.requires_watcherobot),
+            (
+                "Dependencies",
+                _format_dependencies(application.dependencies),
+            ),
+            (
+                "Host platforms",
+                _format_host_platforms(application.supported_host_platforms),
+            ),
+            ("Author", application.author or "Not specified"),
+            ("Description", application.description or "Not specified"),
+            ("Source", application.source_url),
+            ("Commit", application.commit),
+        ]
+        if application.images:
+            details_fields.append(("Images", ", ".join(application.images)))
+        _print_labeled_block(f"{index}. {application.name}", tuple(details_fields))
 
 
 def _print_marketplace_error(

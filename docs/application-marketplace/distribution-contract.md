@@ -59,7 +59,7 @@ V1 的 Space 名称固定为 `<hf_username>/WatcherRobot-<app_id>`。发布工�
 `marketplace` 的每个 Application 必须包含 `supported_host_platforms` 和
 `host_compatible`。前者是应用作者基于实际验证声明的 `windows`/`macos` 支持范围，
 后者是 SDK 对当前宿主的提示结果；两者均不阻断安装。Desktop 负责在宿主不适用时取得
-用户明确确认后再继续安装。
+用户明确确认后再继续安装。每个 Application 还返回 `images` 数组（声明的展示图片相对路径，第 1 张作为封面）；当 `images` 非空时，`marketplace` 从固定 commit 拉取第 1 张图压缩为轻量 WebP 缩略图并以可选字段 `cover_data_url` 返回（总预算独立于 `icon_data_url`，单张读取或解码失败时优雅省略，不阻塞列表）。
 
 ## JSONL 事件
 
@@ -159,8 +159,8 @@ schema v3 Application 必须提供 `app.lock.json`。文件缺失时返回 `app_
 
 1. `check` 先确定公开文件集合，排除 `.venv`、凭据、缓存、VCS 与本机路径文件。
 2. `publish` 创建或更新公开 static Space，并用完整文件集合形成提交；相同内容不制造新 commit。它只返回 `repo_id + commit + source_url`，不读取或修改官方 Catalog，也不要求应用广场展示字段完整。
-3. `submit` 要求 `description`、`author` 均为非空，`icon` 可选。在任何 Catalog 写入前读取并校验已发布 commit 上的 `app.json`；填写图标时额外校验该固定 commit 上的图标文件，未填写时由展示端使用默认 WatcherRobot Application 图标。同时要求本地 Manifest 与固定快照一致。省略 `--commit` 时提交当前 Space HEAD；显式传入时只接受完整 40 位小写 SHA。
-4. `submit` 向官方公开 Dataset `Orulink/watcherobot-app-store` 创建名单 PR，但绝不上传或改写 Space 源码。PR 描述直接展示固定快照的 Manifest 摘要和源码链接；存在自选图标时展示固定版本图标，否则标记使用默认图标。Catalog 文件仍只保存 `repo_id + commit`。相同 commit 的开放 PR 复用；不同 commit 遇到已有开放 PR 返回 `catalog_pr_conflict`，V1 不自动改写旧 PR，也不创建第二个 PR。
+3. `submit` 要求 `description`、`author` 均为非空，且 `images` 至少包含 1 张合法图片（最多 5 张，真实 JPG/PNG/WebP，单张不超过 5 MiB，相对路径大小写与磁盘一致且未被忽略规则排除），`icon` 可选。在任何 Catalog 写入前读取并校验已发布 commit 上的 `app.json` 与 `images` 中的全部图片；填写图标时额外校验该固定 commit 上的图标文件，未填写时由展示端使用默认 WatcherRobot Application 图标。同时要求本地 Manifest 与固定快照一致。省略 `--commit` 时提交当前 Space HEAD；显式传入时只接受完整 40 位小写 SHA。
+4. `submit` 向官方公开 Dataset `Orulink/watcherobot-app-store` 创建名单 PR，但绝不上传或改写 Space 源码。PR 描述直接展示固定快照的 Manifest 摘要、全部 `images` 预览（首图作为封面）和源码链接；存在自选图标时展示固定版本图标，否则标记使用默认图标。Catalog 文件仍只保存 `repo_id + commit`。相同 commit 的开放 PR 复用；不同 commit 遇到已有开放 PR 返回 `catalog_pr_conflict`，V1 不自动改写旧 PR，也不创建第二个 PR。
 5. 维护者合并 PR 后，`marketplace` 才会从 Dataset 主分支看到该记录。
 6. `download` 必须同时收到完整 40 位 commit 和空目录，校验实际解析 commit、文件边界、Manifest、固定 `app.py`、SDK 兼容性以及 Space/App 身份一致性。`install` 复用此校验，并在 SDK App Store 中校验或复制锁定 Runtime、创建该 App 的隔离环境、安装依赖、编译入口、校验 SDK 导入，最后原子写入 `install.json`。失败候选不得成为已安装 App。
 7. Space `main` 后续变化不影响已安装固定快照；名单删除只阻止新的官方安装，不应禁用已经安装的 App。

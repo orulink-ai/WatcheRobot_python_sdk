@@ -158,7 +158,13 @@ class HuggingFacePublishHubClient:
                 raise HubInvalidResponse(
                     "Hugging Face source download returned an invalid path"
                 )
-            return Path(downloaded).read_bytes()
+            with Path(downloaded).open("rb") as stream:
+                data = stream.read(5 * 1024 * 1024 + 1)
+            if len(data) > 5 * 1024 * 1024:
+                raise HubInvalidResponse(
+                    "Hugging Face downloaded file exceeds size limit"
+                )
+            return data
         except HubInvalidResponse:
             raise
         except Exception as exc:

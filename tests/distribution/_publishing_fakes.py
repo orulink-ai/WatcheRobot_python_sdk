@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 
 from watcherobot.distribution.events import ProgressEvent
 from watcherobot.distribution.ports import (
@@ -26,6 +29,15 @@ CATALOG_COMMIT = "b" * 40
 CATALOG_REPO = "Orulink/watcherobot-app-store"
 
 
+def _sample_cover_png() -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), (30, 120, 220)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+SAMPLE_COVER_BYTES = _sample_cover_png()
+
+
 def manifest_document(**overrides: object) -> bytes:
     payload: dict[str, object] = {
         "schema_version": 2,
@@ -38,6 +50,7 @@ def manifest_document(**overrides: object) -> bytes:
         "description": "A demo",
         "author": "Developer",
         "icon": "icon.png",
+        "images": ["cover.png"],
     }
     payload.update(overrides)
     return json.dumps(payload).encode("utf-8")
@@ -52,6 +65,13 @@ def write_application(root: Path, **manifest_overrides: object) -> None:
     icon = manifest_overrides.get("icon", "icon.png")
     if isinstance(icon, str) and icon:
         root.joinpath(icon).write_bytes(b"application-icon")
+    images = manifest_overrides.get("images", ["cover.png"])
+    if isinstance(images, list):
+        for image in images:
+            if isinstance(image, str) and image:
+                image_path = root.joinpath(image)
+                image_path.parent.mkdir(parents=True, exist_ok=True)
+                image_path.write_bytes(SAMPLE_COVER_BYTES)
     root.joinpath(".env").write_text("TOKEN=secret\n", encoding="utf-8")
 
 
@@ -153,6 +173,8 @@ class FakePublishHub:
             return self.remote_manifest
         if path == "icon.png":
             return b"application-icon"
+        if path == "cover.png":
+            return SAMPLE_COVER_BYTES
         raise HubNetworkError("file unavailable")
 
     def read_catalog(

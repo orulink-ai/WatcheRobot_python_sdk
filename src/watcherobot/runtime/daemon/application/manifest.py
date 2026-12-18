@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 import json
 import platform
 import re
+import stat
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from watcherobot.firmware.contract import FirmwareError, FirmwareRequirement
 
@@ -33,10 +35,32 @@ _V1_REQUIRED_FIELDS = frozenset(
 _V2_REQUIRED_FIELDS = _V1_REQUIRED_FIELDS | frozenset(
     {"supported_host_platforms"}
 )
-_OPTIONAL_FIELDS = frozenset({"description", "author", "icon", "requires_firmware"})
+_OPTIONAL_FIELDS = frozenset({"description", "author", "icon", "images", "requires_firmware"})
 _ALLOWED_FIELDS = _V2_REQUIRED_FIELDS | _OPTIONAL_FIELDS
 _V3_REQUIRED_FIELDS = (_V2_REQUIRED_FIELDS - {"requires_watcherobot"}) | {"requires_sdk", "requires_daemon"}
 _SUPPORTED_HOST_PLATFORMS = frozenset({"windows", "macos"})
+MAX_APPLICATION_IMAGES = 5
+MAX_APPLICATION_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_APPLICATION_IMAGE_PIXELS = 16_000_000
+_IMAGE_SUFFIX_TO_FORMAT = {
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".png": "PNG",
+    ".webp": "WEBP",
+}
+_ALLOWED_IMAGE_SUFFIXES = frozenset(_IMAGE_SUFFIX_TO_FORMAT)
+_ALLOWED_IMAGE_FORMATS = frozenset(_IMAGE_SUFFIX_TO_FORMAT.values())
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_UNSET = object()
 
 
 class ApplicationManifestError(ValueError):
@@ -83,6 +107,7 @@ class ApplicationManifestMetadata:
     description: str = ""
     author: str = ""
     icon: str = ""
+    images: tuple[str, ...] = ()
     requires_firmware: FirmwareRequirement | None = None
 
     def supports_watcherobot(self, version: str) -> bool:
@@ -111,6 +136,7 @@ class ApplicationManifestMetadata:
             "description": self.description,
             "author": self.author,
             "icon": self.icon,
+            "images": list(self.images),
         }
         if self.schema_version == 3:
             result["requires_sdk"] = result.pop("requires_watcherobot")
@@ -134,6 +160,7 @@ class ApplicationManifest:
     description: str = ""
     author: str = ""
     icon: str = ""
+    images: tuple[str, ...] = ()
     requires_firmware: FirmwareRequirement | None = None
 
     @classmethod
@@ -185,6 +212,10 @@ class ApplicationManifest:
             if not icon_path.is_file():
                 raise ApplicationManifestError(f"icon does not exist: {icon}")
 
+        if not daemon:
+            for image in metadata.images:
+                _validate_local_image(application_root, image)
+
         return cls(
             schema_version=metadata.schema_version,
             app_id=metadata.app_id,
@@ -198,6 +229,7 @@ class ApplicationManifest:
             description=metadata.description,
             author=metadata.author,
             icon=icon,
+            images=metadata.images,
             requires_firmware=metadata.requires_firmware,
         )
 
@@ -329,6 +361,7 @@ def _metadata_from_payload(
         payload.get("supported_host_platforms"),
         schema_version=schema_version,
     )
+    images = _parse_images(payload.get("images", _UNSET))
 
     if watcherobot_version is not None and not _watcherobot_requirement_contains(
         requires_watcherobot,
@@ -352,6 +385,166 @@ def _metadata_from_payload(
         description=str(payload.get("description") or "").strip(),
         author=str(payload.get("author") or "").strip(),
         icon=str(payload.get("icon") or "").strip(),
+        images=images,
+    )
+
+
+def _parse_images(value: object) -> tuple[str, ...]:
+    if value is _UNSET:
+        return ()
+    if not isinstance(value, list):
+        raise ApplicationManifestError(
+            "images must be an array of relative image paths"
+        )
+    if len(value) > MAX_APPLICATION_IMAGES:
+        raise ApplicationManifestError(
+            f"images must contain at most {MAX_APPLICATION_IMAGES} entries"
+        )
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item or item != item.strip():
+            raise ApplicationManifestError(
+                f"images[{index}] must be a non-empty relative POSIX path"
+            )
+        if (
+            "\\" in item
+            or any(ord(char) < 32 or ord(char) == 127 or char in ':*?"<>|' for char in item)
+        ):
+            raise ApplicationManifestError(
+                f"images[{index}] contains invalid path characters"
+            )
+        posix = PurePosixPath(item)
+        windows = PureWindowsPath(item)
+        parts = item.split("/")
+        if (
+            posix.is_absolute()
+            or windows.drive
+            or windows.root
+            or any(
+                part in {"", ".", ".."}
+                or part.endswith((" ", "."))
+                or part.split(".")[0].casefold() in _WINDOWS_RESERVED_NAMES
+                for part in parts
+            )
+        ):
+            raise ApplicationManifestError(
+                f"images[{index}] must be a safe relative POSIX path"
+            )
+        if posix.suffix.lower() not in _ALLOWED_IMAGE_SUFFIXES:
+            raise ApplicationManifestError(
+                f"images[{index}] must be a JPG, PNG, or WebP file"
+            )
+        folded = item.casefold()
+        if folded in seen:
+            raise ApplicationManifestError("images must not contain duplicate paths")
+        seen.add(folded)
+        normalized.append(item)
+    return tuple(normalized)
+
+
+def _reject_symlink(path: Path) -> None:
+    try:
+        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    except FileNotFoundError:
+        return
+    if path.is_symlink() or attributes & getattr(
+        stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
+    ):
+        raise ApplicationManifestError(
+            f"image path must not use symbolic links: {path.name}"
+        )
+
+
+def validate_application_image_bytes(
+    data: bytes,
+    *,
+    label: str = "image",
+    expected_path: str | None = None,
+) -> str:
+    """Verify bytes represent a bounded, decodable JPG, PNG, or WebP image."""
+    if not data:
+        raise ApplicationManifestError(f"{label} must not be empty")
+    if len(data) > MAX_APPLICATION_IMAGE_BYTES:
+        raise ApplicationManifestError(f"{label} must not exceed 5 MiB")
+    expected_format: str | None = None
+    if expected_path is not None:
+        expected_format = _IMAGE_SUFFIX_TO_FORMAT.get(
+            PurePosixPath(expected_path).suffix.lower()
+        )
+        if expected_format is None:
+            raise ApplicationManifestError(
+                f"{label} must be a JPG, PNG, or WebP file"
+            )
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image_format = (image.format or "").upper()
+            if image_format not in _ALLOWED_IMAGE_FORMATS:
+                raise ApplicationManifestError(
+                    f"{label} must be a valid JPG, PNG, or WebP image"
+                )
+            if expected_format is not None and image_format != expected_format:
+                raise ApplicationManifestError(
+                    f"{label} content format ({image_format}) does not match file extension"
+                )
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                raise ApplicationManifestError(f"{label} has invalid image dimensions")
+            if width * height > MAX_APPLICATION_IMAGE_PIXELS:
+                raise ApplicationManifestError(
+                    f"{label} exceeds maximum resolution ({MAX_APPLICATION_IMAGE_PIXELS} pixels)"
+                )
+            image.load()
+    except ApplicationManifestError:
+        raise
+    except (
+        OSError,
+        UnidentifiedImageError,
+        ValueError,
+        Image.DecompressionBombError,
+    ) as exc:
+        raise ApplicationManifestError(
+            f"{label} must be a valid JPG, PNG, or WebP image"
+        ) from exc
+    return image_format
+
+
+def _validate_local_image(application_root: Path, rel_path: str) -> None:
+    current = application_root
+    for part in rel_path.split("/"):
+        candidate = current / part
+        _reject_symlink(candidate)
+        try:
+            entries = {entry.name for entry in current.iterdir()}
+        except OSError as exc:
+            raise ApplicationManifestError(f"image does not exist: {rel_path}") from exc
+        if part not in entries:
+            if any(name.casefold() == part.casefold() for name in entries):
+                raise ApplicationManifestError(
+                    f"image path case does not match file on disk: {rel_path}"
+                )
+            raise ApplicationManifestError(f"image does not exist: {rel_path}")
+        current = candidate
+    resolved = current.resolve()
+    try:
+        resolved.relative_to(application_root)
+    except ValueError as exc:
+        raise ApplicationManifestError(
+            "image path must stay inside the Application directory"
+        ) from exc
+    if not resolved.is_file():
+        raise ApplicationManifestError(f"image does not exist: {rel_path}")
+    try:
+        with resolved.open("rb") as stream:
+            raw = stream.read(MAX_APPLICATION_IMAGE_BYTES + 1)
+    except OSError as exc:
+        raise ApplicationManifestError(f"unable to read image: {rel_path}") from exc
+    validate_application_image_bytes(
+        raw,
+        label=f"image '{rel_path}'",
+        expected_path=rel_path,
     )
 
 

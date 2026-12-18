@@ -50,6 +50,7 @@ def test_check_application_reuses_manifest_and_returns_structured_data(
         "description": "A demo Application",
         "author": "Orulink",
         "icon": "",
+        "images": [],
     }
 
 
@@ -107,6 +108,7 @@ def test_cli_app_check_jsonl_does_not_start_daemon(
             "description": "A demo Application",
             "author": "Orulink",
             "icon": "",
+            "images": [],
         },
     }
 

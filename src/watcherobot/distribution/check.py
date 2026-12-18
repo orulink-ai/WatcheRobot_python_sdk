@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from watcherobot.runtime.daemon.application.manifest import ApplicationManifest
+from watcherobot.runtime.daemon.application.manifest import (
+    ApplicationManifest,
+    ApplicationManifestError,
+)
 
 from watcherobot.firmware.contract import FirmwareRequirement
 
@@ -25,6 +28,7 @@ class ApplicationCheckResult:
     description: str
     author: str
     icon: str
+    images: tuple[str, ...] = ()
     requires_firmware: FirmwareRequirement | None = None
     application_protocol: str = ""
     supported_host_platforms: tuple[str, ...] = ()
@@ -41,6 +45,7 @@ class ApplicationCheckResult:
             "description": self.description,
             "author": self.author,
             "icon": self.icon,
+            "images": list(self.images),
         }
         if self.schema_version >= 3:
             result["requires_sdk"] = result.pop("requires_watcherobot")
@@ -63,7 +68,14 @@ def check_application(
         watcherobot_version=watcherobot_version,
         daemon=daemon,
     )
-    collect_application_source_files(application_dir)
+    selected = collect_application_source_files(application_dir)
+    if manifest.images:
+        selected_paths = {path.as_posix() for path in selected}
+        for image in manifest.images:
+            if image not in selected_paths:
+                raise ApplicationManifestError(
+                    f"image is excluded from publishable files: {image}"
+                )
     if manifest.schema_version >= 3:
         from .dependency_lock import read_dependency_lock
 
@@ -84,5 +96,6 @@ def check_application(
         description=manifest.description,
         author=manifest.author,
         icon=manifest.icon,
+        images=manifest.images,
         application_protocol=manifest.application_protocol,
     )

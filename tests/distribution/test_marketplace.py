@@ -176,6 +176,7 @@ def test_official_catalog_reads_each_manifest_at_its_fixed_commit() -> None:
         "description": "First description",
         "author": "Developer",
         "icon": "",
+        "images": [],
         "compatible": True,
         "host_compatible": platform.system() in {"Windows", "Darwin"},
     }
