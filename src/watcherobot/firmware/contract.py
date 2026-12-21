@@ -24,25 +24,34 @@ class FirmwareError(ValueError):
 
 # Inline thumbnails travel in bounded firmware manifests and Tauri requests.
 MAX_FIRMWARE_ICON_BYTES = 16 * 1024
+MAX_FIRMWARE_COVER_BYTES = 160 * 1024
 
 
-def firmware_icon(value: object) -> str:
+def _firmware_inline_image(value: object, *, max_bytes: int, label: str) -> str:
     if value == "":
         return ""
-    if not isinstance(value, str) or len(value) > 4 * ((MAX_FIRMWARE_ICON_BYTES + 2) // 3) + 32:
-        raise FirmwareError("Invalid firmware thumbnail")
+    if not isinstance(value, str) or len(value) > 4 * ((max_bytes + 2) // 3) + 32:
+        raise FirmwareError(f"Invalid firmware {label}")
     prefix, separator, encoded = value.partition(",")
     if not separator or not prefix.startswith("data:image/") or not prefix.endswith(";base64"):
-        raise FirmwareError("Expected an embedded firmware thumbnail")
+        raise FirmwareError(f"Expected an embedded firmware {label}")
     try:
         data = base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error) as exc:
-        raise FirmwareError("Invalid firmware thumbnail encoding") from exc
+        raise FirmwareError(f"Invalid firmware {label} encoding") from exc
     from watcherobot.distribution.marketplace_icons import image_data_url
 
-    if len(data) > MAX_FIRMWARE_ICON_BYTES or image_data_url(data) != value:
-        raise FirmwareError("Invalid firmware thumbnail format or size")
+    if len(data) > max_bytes or image_data_url(data) != value:
+        raise FirmwareError(f"Invalid firmware {label} format or size")
     return value
+
+
+def firmware_icon(value: object) -> str:
+    return _firmware_inline_image(value, max_bytes=MAX_FIRMWARE_ICON_BYTES, label="thumbnail")
+
+
+def firmware_cover(value: object) -> str:
+    return _firmware_inline_image(value, max_bytes=MAX_FIRMWARE_COVER_BYTES, label="cover")
 
 
 def firmware_id(value: object) -> str:

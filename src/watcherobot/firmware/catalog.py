@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contract import FirmwareError, firmware_icon, FirmwareRequirement, firmware_id, version_key
+from .contract import FirmwareError, firmware_cover, firmware_icon, FirmwareRequirement, firmware_id, version_key
 from .package import MAX_PACKAGE_BYTES, _integer, _pairs, _path
 
 CATALOG_PATH = "firmware-list.json"
@@ -39,6 +39,7 @@ class FirmwareRelease:
     ota_supported: bool = False
     inference_model: str = ""
     icon_data_url: str = ""
+    cover_data_url: str = ""
 
 
 def parse_catalog(document: bytes, *, provider: str) -> tuple[FirmwareRelease, ...]:
@@ -83,6 +84,7 @@ def parse_catalog(document: bytes, *, provider: str) -> tuple[FirmwareRelease, .
             "hardware_revisions",
             "inference_model",
             "icon_data_url",
+            "cover_data_url",
             "publisher_kind",
             "ota_supported",
         }
@@ -99,6 +101,7 @@ def parse_catalog(document: bytes, *, provider: str) -> tuple[FirmwareRelease, .
             raise FirmwareError("Invalid firmware publisher or OTA policy")
         display.update(publisher_kind=kind, ota_supported=ota)
         display["icon_data_url"] = firmware_icon(entry.get("icon_data_url", ""))
+        display["cover_data_url"] = firmware_cover(entry.get("cover_data_url", ""))
         inference_model = entry.get("inference_model", "")
         if not isinstance(inference_model, str) or len(inference_model) > 128:
             raise FirmwareError("Invalid firmware inference_model")

@@ -57,7 +57,7 @@ def _same_publication_metadata(saved: bytes, current: bytes) -> bool:
     ):
         previous["partition_table"] = ""
     if isinstance(previous, dict):
-        for field in ("inference_model", "icon_data_url", "brand"):
+        for field in ("inference_model", "icon_data_url", "cover_data_url", "brand"):
             if expected.get(field) == "":
                 previous.setdefault(field, "")
     return previous == expected
@@ -234,6 +234,7 @@ class FirmwarePlatform:
                         description=package.description,
                         inference_model=package.inference_model,
                         icon_data_url=package.icon_data_url,
+                        cover_data_url=package.cover_data_url,
                         author=package.author,
                         notes=package.notes,
                         skus=package.skus,
@@ -410,6 +411,7 @@ class FirmwarePlatform:
                 description=package.description,
                 inference_model=package.inference_model,
                 icon_data_url=package.icon_data_url,
+                cover_data_url=package.cover_data_url,
                 author=package.author,
                 notes=package.notes,
                 skus=package.skus,
