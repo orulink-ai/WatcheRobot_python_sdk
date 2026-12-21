@@ -26,6 +26,10 @@ from .marketplace_icons import (
     read_marketplace_icon,
 )
 from .ports import HubError, HubInvalidResponse, HubRateLimitError, MarketplaceHubClient
+from .visual_templates import (
+    default_app_cover_data_url,
+    default_app_icon_data_url,
+)
 
 
 class MarketplaceError(RuntimeError):
@@ -264,6 +268,20 @@ def load_official_marketplace(
             if cover is not None and len(cover) <= cover_budget:
                 application = replace(application, cover_data_url=cover)
                 cover_budget -= len(cover)
+        if application.icon_data_url is None:
+            application = replace(
+                application,
+                icon_data_url=default_app_icon_data_url(
+                    None, metadata.app_id, metadata.name, metadata.description,
+                ),
+            )
+        if application.cover_data_url is None:
+            application = replace(
+                application,
+                cover_data_url=default_app_cover_data_url(
+                    None, metadata.app_id, metadata.name, metadata.description,
+                ),
+            )
         applications.append(application)
 
     return OfficialMarketplace(

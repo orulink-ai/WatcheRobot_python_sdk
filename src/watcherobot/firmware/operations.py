@@ -17,6 +17,11 @@ from filelock import FileLock, Timeout
 
 from watcherobot.distribution.credentials import SystemCredentialStore
 from watcherobot.distribution.providers import get_provider
+from watcherobot.distribution.visual_templates import (
+    default_firmware_cover_data_url,
+    default_firmware_icon_data_url,
+    list_visual_templates,
+)
 
 from .catalog import (
     FirmwareRelease,
@@ -42,6 +47,7 @@ ACTIONS = {
     "history",
     "configure",
     "status",
+    "visual_templates",
 }
 
 
@@ -294,12 +300,28 @@ def execute(
                     releases = ()
             else:
                 _cache_catalog(root, provider, releases)
+            enriched_firmwares: list[dict[str, Any]] = []
+            for item in releases:
+                if item.withdrawn:
+                    continue
+                record = asdict(item)
+                if not record.get("icon_data_url"):
+                    record["icon_data_url"] = default_firmware_icon_data_url(
+                        None, item.firmware_id, item.name, item.description,
+                    )
+                if not record.get("cover_data_url"):
+                    record["cover_data_url"] = default_firmware_cover_data_url(
+                        None, item.firmware_id, item.name, item.description,
+                    )
+                enriched_firmwares.append(record)
             return {
                 "catalog_commit": commit,
-                "firmwares": [asdict(item) for item in releases if not item.withdrawn],
+                "firmwares": enriched_firmwares,
                 "warnings": warnings,
                 "stale": bool(warnings),
             }
+    if action == "visual_templates":
+        return {"templates": list_visual_templates()}
     if action == "requirements":
         return {
             "requires_firmware": _app_requirement(store_root, request.get("app_id"))
