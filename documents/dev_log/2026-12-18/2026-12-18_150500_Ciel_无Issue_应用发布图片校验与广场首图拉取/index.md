@@ -128,3 +128,7 @@
 - 验证结果：含 `test_bundled_apps.py` 在内共 306 项测试全通过，30 个相关源码文件 `mypy` 0 error，`git diff --check` 通过。
 - 相关材料：`src/watcherobot/bundled-apps.json`、`src/watcherobot/application/images.py`、`tests/distribution/test_application_images.py`
 - 尚存问题：无阻断问题，待 PR #178 CI 全绿后合入。
+
+## 后续变更
+
+2026-12-21 · Codex · [广场默认封面回填测试契约](../../2026-12-21/2026-12-21_142811_Mr-KID-github_无Issue_广场封面回填测试契约/index.md) 补充默认分类模板引入后的回归断言。远端封面预算和图标预算仍独立核对。

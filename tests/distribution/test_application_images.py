@@ -27,6 +27,7 @@ from watcherobot.distribution.ports import (
     HubInvalidResponse,
 )
 from watcherobot.distribution.submit import SubmitError, submit_application
+from watcherobot.distribution.visual_templates import default_app_cover_data_url
 from watcherobot.application.images import (
     MAX_APPLICATION_IMAGE_BYTES,
     MAX_APPLICATION_IMAGE_PIXELS,
@@ -511,6 +512,7 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
 
     svg = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
     cover = _make_image_bytes((600, 600), fmt="PNG")
+    requested_covers: list[str] = []
     m1 = json.dumps(
         {
             "schema_version": 2,
@@ -555,22 +557,31 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
                 return m1 if "one" in repo_id else m2
             if path == "icon.svg":
                 return svg
+            requested_covers.append(path)
             if path == "cover.png":
                 return cover
             raise HubFileNotFound(path)
 
-    # Even with tiny cover budget, icon still succeeds.
+    # The local template does not require a remote cover request or consume icon budget.
+    expected_icon = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
+    fallback = default_app_cover_data_url("general")
     monkeypatch.setattr(mp_module, "MAX_CATALOG_COVER_BYTES", 10)
     res_tiny = load_official_marketplace(provider="huggingface", hub=Hub(), watcherobot_version="1.5.0")
-    assert res_tiny.applications[0].icon_data_url is not None
-    assert res_tiny.applications[0].cover_data_url is None
+    assert requested_covers == []
+    assert len(res_tiny.applications) == 2
+    for app in res_tiny.applications:
+        assert app.icon_data_url == expected_icon
+        assert app.cover_data_url == fallback
 
-    # With normal budget, app 1 gets cover and app 2 degrades gracefully when cover is missing.
+    # With normal budget, only the missing image needs the local template.
     monkeypatch.setattr(mp_module, "MAX_CATALOG_COVER_BYTES", MAX_CATALOG_COVER_BYTES)
     res = load_official_marketplace(provider="huggingface", hub=Hub(), watcherobot_version="1.5.0")
-    assert res.applications[0].cover_data_url is not None
-    assert res.applications[1].cover_data_url is None
-    assert "cover_data_url" not in res.to_dict()["applications"][1]
+    assert requested_covers == ["cover.png", "missing.png"]
+    thumbnail = cover_data_url(cover)
+    assert thumbnail is not None and thumbnail != fallback
+    assert res.applications[0].cover_data_url == thumbnail
+    assert res.applications[1].cover_data_url == fallback
+    assert res.to_dict()["applications"][1]["cover_data_url"] == fallback
 
 
 def test_gitee_git_reads_image_above_one_mib_and_keeps_metadata_at_one_mib(tmp_path: Path) -> None:
