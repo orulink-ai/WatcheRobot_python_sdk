@@ -159,6 +159,11 @@ def test_official_catalog_reads_each_manifest_at_its_fixed_commit() -> None:
         "com.example.second",
     ]
     assert [app.compatible for app in result.applications] == [True, False]
+    from watcherobot.distribution.visual_templates import (
+        default_app_cover_data_url,
+        default_app_icon_data_url,
+    )
+
     first = result.applications[0].to_dict()
     assert first == {
         "repo_id": FIRST_SPACE,
@@ -176,7 +181,13 @@ def test_official_catalog_reads_each_manifest_at_its_fixed_commit() -> None:
         "description": "First description",
         "author": "Developer",
         "icon": "",
+        "icon_data_url": default_app_icon_data_url(
+            None, "com.example.first", "First", "First description"
+        ),
         "images": [],
+        "cover_data_url": default_app_cover_data_url(
+            None, "com.example.first", "First", "First description"
+        ),
         "compatible": True,
         "host_compatible": platform.system() in {"Windows", "Darwin"},
     }

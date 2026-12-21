@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "default_category": "general",
+  "categories": [
+    {
+      "id": "ai",
+      "labels": {
+        "zh-CN": "AI 助手",
+        "en": "AI Assistant",
+        "ja": "AI アシスタント"
+      },
+      "description_zh": "Codex 对话、MCP 桥接、语音智能体",
+      "keywords": [
+        "ai", "codex", "mcp", "agent", "assistant", "voice", "llm", "gpt", "chat", "joyinside", "copilot",
+        "对话", "智能体", "助手", "桥接", "语音",
+        "アシスタント", "チャット", "音声", "エージェント"
+      ],
+      "assets": {
+        "app_cover": "ai/app_cover.webp",
+        "app_icon": "ai/app_icon.webp",
+        "firmware_icon": "ai/firmware_icon.webp",
+        "firmware_cover": "ai/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "productivity",
+      "labels": {
+        "zh-CN": "办公效率",
+        "en": "Productivity",
+        "ja": "仕事効率化"
+      },
+      "description_zh": "打字搭子、番茄钟、飞书/日程提醒",
+      "keywords": [
+        "office", "productivity", "typing", "pomodoro", "work", "feishu", "lark", "calendar", "mail", "todo", "meeting", "task", "workflow",
+        "办公", "打字", "番茄", "效率", "日程", "会议", "任务", "待办",
+        "仕事", "効率化", "タイピング", "ポモドーロ", "カレンダー", "タスク"
+      ],
+      "assets": {
+        "app_cover": "productivity/app_cover.webp",
+        "app_icon": "productivity/app_icon.webp",
+        "firmware_icon": "productivity/firmware_icon.webp",
+        "firmware_cover": "productivity/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "ambient",
+      "labels": {
+        "zh-CN": "桌面看板",
+        "en": "Ambient Display",
+        "ja": "デスクトップ表示"
+      },
+      "description_zh": "盯盘搭子、天气/时钟/状态副屏",
+      "keywords": [
+        "ambient", "dashboard", "stock", "crypto", "ticker", "clock", "weather", "monitor", "status", "widget", "telemetry",
+        "盯盘", "看板", "时钟", "天气", "副屏", "行情", "监控",
+        "時計", "天気", "ダッシュボード", "株価", "モニター"
+      ],
+      "assets": {
+        "app_cover": "ambient/app_cover.webp",
+        "app_icon": "ambient/app_icon.webp",
+        "firmware_icon": "ambient/firmware_icon.webp",
+        "firmware_cover": "ambient/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "companion",
+      "labels": {
+        "zh-CN": "宠物陪伴",
+        "en": "Companion & Pet",
+        "ja": "ペット・相棒"
+      },
+      "description_zh": "桌宠副屏、电子宠物、情感互动",
+      "keywords": [
+        "companion", "pet", "cat", "dog", "tamagotchi", "buddy", "mascot", "cute",
+        "桌宠", "宠物", "陪伴", "搭子", "萌宠",
+        "ペット", "相棒", "デスクトップペット", "キャラクター"
+      ],
+      "assets": {
+        "app_cover": "companion/app_cover.webp",
+        "app_icon": "companion/app_icon.webp",
+        "firmware_icon": "companion/firmware_icon.webp",
+        "firmware_cover": "companion/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "games",
+      "labels": {
+        "zh-CN": "休闲游戏",
+        "en": "Casual Games",
+        "ja": "カジュアルゲーム"
+      },
+      "description_zh": "贪吃蛇、恐龙跑酷、俄罗斯方块、挖金矿",
+      "keywords": [
+        "game", "games", "snake", "dino", "tetris", "miner", "flight", "arcade", "play", "puzzle", "retro",
+        "游戏", "贪吃蛇", "恐龙", "方块", "挖金矿", "街机",
+        "ゲーム", "アーケード", "パズル", "スネーク", "テトリス"
+      ],
+      "assets": {
+        "app_cover": "games/app_cover.webp",
+        "app_icon": "games/app_icon.webp",
+        "firmware_icon": "games/firmware_icon.webp",
+        "firmware_cover": "games/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "media",
+      "labels": {
+        "zh-CN": "影音娱乐",
+        "en": "Media & Audio",
+        "ja": "メディア・音楽"
+      },
+      "description_zh": "Wi-Fi 歌词音箱、音乐律动、氛围灯效",
+      "keywords": [
+        "media", "music", "speaker", "audio", "lyric", "lyrics", "sound", "radio", "spotify", "netease", "vinyl", "player",
+        "音箱", "音乐", "歌词", "影音", "律动", "播放器",
+        "音楽", "スピーカー", "歌詞", "オーディオ", "メディア"
+      ],
+      "assets": {
+        "app_cover": "media/app_cover.webp",
+        "app_icon": "media/app_icon.webp",
+        "firmware_icon": "media/firmware_icon.webp",
+        "firmware_cover": "media/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "wellness",
+      "labels": {
+        "zh-CN": "健康学习",
+        "en": "Wellness & Study",
+        "ja": "健康・学習"
+      },
+      "description_zh": "视觉专注训练、久坐呼吸、口语/背单词",
+      "keywords": [
+        "wellness", "fitness", "health", "focus", "breath", "breathe", "meditation", "study", "learn", "english", "vocab", "language", "workout", "posture",
+        "健康", "运动", "专注", "学习", "单词", "英语", "口语", "呼吸", "久坐",
+        "健康", "運動", "学習", "勉強", "英語", "集中", "フィットネス"
+      ],
+      "assets": {
+        "app_cover": "wellness/app_cover.webp",
+        "app_icon": "wellness/app_icon.webp",
+        "firmware_icon": "wellness/firmware_icon.webp",
+        "firmware_cover": "wellness/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "creative",
+      "labels": {
+        "zh-CN": "创意开发",
+        "en": "Creative & Dev",
+        "ja": "クリエイティブ"
+      },
+      "description_zh": "表情编辑器、动作工坊、SDK/硬件调试工具",
+      "keywords": [
+        "creative", "expression", "studio", "lab", "editor", "art", "dev", "debug", "sdk", "motion", "design", "maker",
+        "创意", "表情", "工坊", "开发", "调试", "编辑器", "动作",
+        "クリエイティブ", "デザイン", "開発", "エディタ", "スタジオ"
+      ],
+      "assets": {
+        "app_cover": "creative/app_cover.webp",
+        "app_icon": "creative/app_icon.webp",
+        "firmware_icon": "creative/firmware_icon.webp",
+        "firmware_cover": "creative/firmware_cover.webp"
+      }
+    },
+    {
+      "id": "general",
+      "labels": {
+        "zh-CN": "通用默认",
+        "en": "General",
+        "ja": "一般"
+      },
+      "description_zh": "未声明或未知分类的通用兜底模板",
+      "keywords": [],
+      "assets": {
+        "app_cover": "general/app_cover.webp",
+        "app_icon": "general/app_icon.webp",
+        "firmware_icon": "general/firmware_icon.webp",
+        "firmware_cover": "general/firmware_cover.webp"
+      }
+    }
+  ]
+}
