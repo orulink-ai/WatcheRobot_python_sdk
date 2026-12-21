@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import ipaddress
 import json
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -148,6 +149,10 @@ class ExternalWebSocketServer:
                     self._host,
                     candidate_port,
                     max_size=None,
+                    # On macOS SO_REUSEADDR lets a wildcard bind succeed even
+                    # when a specific interface already owns this TCP port.
+                    # Surface EADDRINUSE so pairing advertises a usable fallback.
+                    reuse_address=False if sys.platform == "darwin" else None,
                 )
             except OSError as exc:
                 if classify_port_bind_error(exc) is None:

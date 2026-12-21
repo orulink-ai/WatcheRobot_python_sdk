@@ -12,3 +12,5 @@
 - 14:30 +08:00 · Codex。10 字节封面预算时不读远端封面，两个应用仍保留原始 SVG 图标和本地 general 封面。正常预算时核对两次读取路径、实际首图的压缩缩略图、缺图应用的 general 默认封面和序列化值。未取消用例或弱化为只判断值非空。已补原档案反向链接。
 - macOS、Python 3.11.15 隔离环境重跑该场景，1 通过。执行 `python -m pytest tests/distribution/test_application_images.py tests/distribution/test_visual_templates.py tests/runtime/test_daemon_port_conflict.py`，63 通过。
 - 2026-12-21 14:34 +0800 · Codex。交付复核后将本次基线修正与 Daemon 端口改动分开提交。仅调整测试和档案，不更改生产图片处理行为。全量 CI 结果随同分支端口交付记录维护。
+- 14:33 +08:00 · Codex。临时 editable 安装运行 `python -m pytest` 全套，2626 通过、30 跳过、3 警告、0 失败。此轮后续复核使用加上两项返回数量断言的最终测试文件，避免空列表使循环自动通过。
+- 14:34:52 +08:00 · Codex。在另一个装有 SDK wheel 的独立环境以最终源码快照运行 `python -m pytest -r fEs`，2626 通过、30 跳过、5 警告、0 失败。两条应用记录的数量断言也在本轮执行，测试契约已修复并完成本地验证。
