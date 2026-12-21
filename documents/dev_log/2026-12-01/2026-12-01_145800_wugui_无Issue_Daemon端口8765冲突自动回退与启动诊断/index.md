@@ -97,3 +97,5 @@ Windows 用户安装罗技 Logi Options+（`LogiPluginService.exe`）后，该�
 - 验证结果：`mypy` 146/146 0 错误、全量 `pytest` 0 失败、`examples/expression_lab/tests` 30/30、`tests/js/*.mjs` 225/225 全部通过。
 - 相关材料：配套 `WatcheRobot_client` 分支 `fix/daemon-port-conflict-fallback`。
 - 尚存问题：待推送、创建中文 PR、等待远端 CI 通过后合并。
+
+后续[macOS 局域网端口冲突](../../2026-12-20/2026-12-20_082100_Mr-KID-github_无Issue_macOS局域网端口冲突/index.md)补充处理指定网卡和通配监听并存导致未触发回退的情况。

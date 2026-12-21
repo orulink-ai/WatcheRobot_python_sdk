@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import socket
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -537,3 +539,47 @@ def test_entrypoint_external_port_fallback_respects_env_and_strict_flag(
     monkeypatch.setenv("WATCHER_RUNTIME_EXTERNAL_PORT", "8765")
     env_locked_args = daemon_entrypoint.build_parser().parse_args([])
     assert daemon_entrypoint._should_fallback_external_port(env_locked_args) is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS permits overlapping TCP listeners")
+def test_wildcard_listener_skips_port_occupied_on_one_interface() -> None:
+    async def scenario() -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            occupied = other.getsockname()[1]
+            server = ExternalWebSocketServer(
+                host="0.0.0.0", port=occupied, fallback_ports=(0,)
+            )
+            await server.start()
+            try:
+                assert server.bound_port != occupied
+                other.settimeout(1)
+                with socket.create_connection(("127.0.0.1", occupied), timeout=1) as client:
+                    connection, address = other.accept()
+                    with connection:
+                        assert address == client.getsockname()
+            finally:
+                await server.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected_reuse"),
+    [("darwin", False), ("win32", None), ("linux", None)],
+)
+def test_external_listener_reuse_policy(
+    monkeypatch: pytest.MonkeyPatch, platform: str, expected_reuse: bool | None
+) -> None:
+    from watcherobot.runtime.daemon.connections import websocket_server as ws_mod
+
+    # Exercise all three platform policies even on Linux CI.
+    monkeypatch.setattr(ws_mod, "sys", SimpleNamespace(platform=platform), raising=False)
+    serve = AsyncMock(side_effect=RuntimeError("stop before binding"))
+    monkeypatch.setattr(ws_mod, "serve", serve)
+    server = ExternalWebSocketServer(host="0.0.0.0", port=8765)
+    with pytest.raises(RuntimeError, match="stop before binding"):
+        asyncio.run(server.start())
+    assert serve.await_args.kwargs.get("reuse_address") is expected_reuse
