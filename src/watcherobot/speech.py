@@ -26,31 +26,40 @@ class SpeechDomain:
         self._session: SpeechSession | None = None
 
     def open(self, *, timeout: float = 30) -> SpeechSession:
-        """Reserve robot audio and reuse its stored JoyInside configuration.
+        """Temporarily disabled: direct reuse of device-stored JoyInside speech.
 
-        Recognition mode is ``conversation_asr``: JoyInside may still invoke
-        its cloud agent. Its automatic audio is discarded by the firmware.
+        Reusing the robot's built-in JoyInside credentials couples Desktop Link
+        SDK apps to AI Chat account provisioning state (raising
+        ``joyinside_not_configured`` when unprovisioned). Keep the underlying
+        implementation commented out until the standalone speech contract is
+        finalized.
         """
-        deadline = _deadline(timeout)
-        self._robot._require_capability("speech.joyinside.v1")
-        with self._lock:
-            if self._session is not None:
-                raise WatcheRobotError("speech session already open or closing")
-            session = SpeechSession(self, uuid.uuid4().hex)
-            self._session = session
-        try:
-            self._robot._command("ctrl.speech.open", {"session_id": session.id}, timeout=timeout)
-            session._wait(deadline, ready=True)
-            return session
-        except CommandError:
-            session._event({"kind": "closed", "reason": "open_rejected"})
-            raise
-        except BaseException:
-            try:
-                session.close()
-            except Exception:
-                pass
-            raise
+        _deadline(timeout)
+        raise WatcheRobotError(
+            "robot.speech builtin JoyInside reuse is temporarily disabled; "
+            "use application-owned ASR/LLM/TTS credentials instead"
+        )
+        # --- Temporarily disabled direct JoyInside reuse ---
+        # deadline = _deadline(timeout)
+        # self._robot._require_capability("speech.joyinside.v1")
+        # with self._lock:
+        #     if self._session is not None:
+        #         raise WatcheRobotError("speech session already open or closing")
+        #     session = SpeechSession(self, uuid.uuid4().hex)
+        #     self._session = session
+        # try:
+        #     self._robot._command("ctrl.speech.open", {"session_id": session.id}, timeout=timeout)
+        #     session._wait(deadline, ready=True)
+        #     return session
+        # except CommandError:
+        #     session._event({"kind": "closed", "reason": "open_rejected"})
+        #     raise
+        # except BaseException:
+        #     try:
+        #         session.close()
+        #     except Exception:
+        #         pass
+        #     raise
 
     def _event(self, data: Any) -> None:
         if not isinstance(data, dict):
