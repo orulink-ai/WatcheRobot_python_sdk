@@ -206,6 +206,7 @@ def _build(root: Path, output: Path, overrides: dict[str, str] | None = None) ->
             "description",
             "inference_model",
             "icon_data_url",
+            "cover_data_url",
             "author",
             "notes",
             "brand",
@@ -230,7 +231,7 @@ def _build(root: Path, output: Path, overrides: dict[str, str] | None = None) ->
             archive.writestr(entry, payloads[name])
 
 
-DISPLAY_FIELDS = frozenset({"id", "name", "version", "description", "author", "notes", "inference_model", "icon_data_url", "brand"})
+DISPLAY_FIELDS = frozenset({"id", "name", "version", "description", "author", "notes", "inference_model", "icon_data_url", "cover_data_url", "brand"})
 
 
 def _display_metadata(value: dict[str, str] | None) -> dict[str, str]:

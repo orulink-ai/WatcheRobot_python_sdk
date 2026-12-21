@@ -14,6 +14,7 @@ from zipfile import BadZipFile, ZipFile
 
 from .contract import (
     FirmwareError,
+    firmware_cover,
     firmware_icon,
     firmware_id,
     validate_brand_version,
@@ -53,6 +54,7 @@ class FirmwarePackage:
     partition_table: str = ""
     inference_model: str = ""
     icon_data_url: str = ""
+    cover_data_url: str = ""
     brand: str = ""
 
 
@@ -201,7 +203,7 @@ def inspect_package(path: Path) -> FirmwarePackage:
                 if (
                     not isinstance(manifest, dict)
                     or not required.issubset(manifest)
-                    or set(manifest) - required - {"description", "author", "notes", "partition_table", "inference_model", "icon_data_url", "brand"}
+                    or set(manifest) - required - {"description", "author", "notes", "partition_table", "inference_model", "icon_data_url", "cover_data_url", "brand"}
                 ):
                     raise FirmwareError("Invalid firmware manifest fields")
                 if (
@@ -306,6 +308,7 @@ def inspect_package(path: Path) -> FirmwarePackage:
                     reference,
                     _text(manifest.get("inference_model", ""), 128),
                     firmware_icon(manifest.get("icon_data_url", "")),
+                    firmware_cover(manifest.get("cover_data_url", "")),
                     brand,
                 )
     except (

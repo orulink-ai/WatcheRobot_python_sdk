@@ -28,6 +28,7 @@ def release_record(release: FirmwareRelease) -> dict[str, object]:
     for field in (
         "inference_model",
         "icon_data_url",
+        "cover_data_url",
         "name",
         "description",
         "author",
