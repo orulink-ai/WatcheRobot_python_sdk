@@ -44,6 +44,17 @@ def make_robot():
     return WatcheRobot._from_transport(transport), transport
 
 
+def test_builtin_joyinside_speech_reuse_is_temporarily_disabled():
+    robot, transport = make_robot()
+    with pytest.raises(WatcheRobotError, match="temporarily disabled"):
+        robot.speech.open(timeout=1)
+    assert transport.commands == []
+
+
+pytestmark_disabled = pytest.mark.skip(reason="robot.speech builtin JoyInside reuse temporarily disabled")
+
+
+@pytestmark_disabled
 def test_open_negotiates_capability_and_handles_ready_before_ack():
     robot, transport = make_robot()
     with robot.speech.open(timeout=1) as speech:
@@ -54,6 +65,7 @@ def test_open_negotiates_capability_and_handles_ready_before_ack():
         "ctrl.speech.open", "ctrl.speech.recognize", "ctrl.speech.say", "ctrl.speech.close"]
 
 
+@pytestmark_disabled
 def test_unsupported_firmware_does_not_send_commands():
     robot, transport = make_robot()
     transport.capabilities = ()
@@ -62,6 +74,7 @@ def test_unsupported_firmware_does_not_send_commands():
     assert transport.commands == []
 
 
+@pytestmark_disabled
 def test_one_speech_session_per_robot():
     robot, _ = make_robot()
     with robot.speech.open():
@@ -69,6 +82,7 @@ def test_one_speech_session_per_robot():
             robot.speech.open()
 
 
+@pytestmark_disabled
 @pytest.mark.parametrize("text", ["", "   ", "你" * 334, "a" * 1000, "hi\0there"])
 def test_say_validates_utf8_bytes_before_sending(text):
     robot, transport = make_robot()
@@ -78,6 +92,7 @@ def test_say_validates_utf8_bytes_before_sending(text):
         assert not any(kind == "ctrl.speech.say" for kind, _ in transport.commands)
 
 
+@pytestmark_disabled
 def test_result_timeout_cancels_only_matching_request():
     robot, transport = make_robot()
     transport.auto_results = False
@@ -88,6 +103,7 @@ def test_result_timeout_cancels_only_matching_request():
         assert transport.commands[-1][1]["request_id"] == transport.commands[-2][1]["request_id"]
 
 
+@pytestmark_disabled
 def test_foreign_late_and_partial_events_do_not_complete_recognition():
     robot, transport = make_robot()
     transport.auto_results = False
@@ -107,6 +123,7 @@ def test_foreign_late_and_partial_events_do_not_complete_recognition():
         assert speech.recognize(timeout=1) == "correct"
 
 
+@pytestmark_disabled
 def test_disconnect_wakes_waiter_and_does_not_send_to_new_device():
     robot, transport = make_robot()
     transport.auto_results = False
@@ -130,6 +147,7 @@ def test_disconnect_wakes_waiter_and_does_not_send_to_new_device():
     assert isinstance(errors[0], WatcheRobotError)
 
 
+@pytestmark_disabled
 def test_failed_playback_is_not_reported_as_success():
     robot, transport = make_robot()
     with robot.speech.open() as speech:
@@ -146,6 +164,7 @@ def test_failed_playback_is_not_reported_as_success():
             speech.say("test", timeout=1)
 
 
+@pytestmark_disabled
 def test_rejected_open_does_not_leave_a_phantom_session():
     robot, transport = make_robot()
     original = transport.send_command
@@ -161,6 +180,7 @@ def test_rejected_open_does_not_leave_a_phantom_session():
         pass
 
 
+@pytestmark_disabled
 def test_closed_event_wins_over_close_command_nack():
     robot, transport = make_robot()
     speech = robot.speech.open()
@@ -177,6 +197,7 @@ def test_closed_event_wins_over_close_command_nack():
     speech.close(timeout=1)
 
 
+@pytestmark_disabled
 def test_close_mismatch_retires_only_the_unowned_local_handle():
     robot, transport = make_robot()
     speech = robot.speech.open()
@@ -196,6 +217,7 @@ def test_close_mismatch_retires_only_the_unowned_local_handle():
         pass
 
 
+@pytestmark_disabled
 @pytest.mark.parametrize("reason", ["busy", "audio_release_failed"])
 def test_other_close_rejections_retain_the_owner_for_retry(reason):
     robot, transport = make_robot()
