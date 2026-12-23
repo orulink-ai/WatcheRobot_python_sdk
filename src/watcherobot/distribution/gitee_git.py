@@ -32,6 +32,7 @@ from .download import MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_FILES
 from .gitee_public import CATALOG_REPO_ID, CATALOG_PATH, _validate_reference
 from .gitee_repository import _validate_snapshot_path
 from .ports import (
+    CatalogDirectoryDocument,
     CatalogDocument,
     HubError,
     HubFileNotFound,
@@ -210,6 +211,34 @@ class GiteeGitRepository:
         return CatalogDocument(
             self.read_repository_file(repo_id=repo_id, commit=commit, path=path), commit
         )
+
+    def read_public_catalog_directory(
+        self, *, repo_id: str = CATALOG_REPO_ID, prefix: str = "apps/"
+    ) -> CatalogDirectoryDocument:
+        normalized_prefix = prefix.strip("/") + "/"
+        _validate_reference(repo_id, "0" * 40, f"{normalized_prefix}entry.json")
+        commit = self.transport.latest(repo_id)
+        try:
+            with self._lock():
+                cached = self._ensure(repo_id, commit)
+                with Repo(str(cached / "repo")) as repo:
+                    files = self._files(repo, repo_id, commit)
+                    entries: list[tuple[str, bytes]] = []
+                    for rel_path, _mode, oid in files:
+                        if not rel_path.startswith(normalized_prefix) or not rel_path.endswith(".json"):
+                            continue
+                        blob = cast(Blob, repo[oid])
+                        if len(blob.data) > _MAX_FILE_BYTES:
+                            raise HubInvalidResponse("Gitee catalog entry exceeds size limit")
+                        entries.append((rel_path, bytes(blob.data)))
+                    entries.sort(key=lambda item: item[0])
+                    return CatalogDirectoryDocument(commit=commit, files=tuple(entries))
+        except Timeout:
+            raise HubNetworkError("Gitee Git cache is busy; retry later") from None
+        except OSError as exc:
+            raise HubLocalIOError("Unable to read the local Git cache") from exc
+        except (KeyError, ValueError):
+            raise HubInvalidResponse("Gitee Git cache or source is invalid") from None
 
     def read_repository_file(self, *, repo_id: str, commit: str, path: str) -> bytes:
         _validate_reference(repo_id, commit, path)

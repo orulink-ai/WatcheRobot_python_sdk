@@ -20,6 +20,7 @@ from .gitee_public import GiteePublicRepository, _validate_reference
 from .ports import (
     AccessToken,
     SnapshotProgress,
+    CatalogDirectoryDocument,
     CatalogDocument,
     CatalogPullRequest,
     HubAuthenticationError,
@@ -193,23 +194,29 @@ class GiteeRepository:
             current = remote.get(path)
             if current is not None and current.get("sha") == digest:
                 continue
-            action = {
+            action: dict[str, Any] = {
                 "action": "update" if current is not None else "create",
                 "path": path,
                 "content": base64.b64encode(content).decode("ascii"),
                 "encoding": "base64",
             }
             if current is not None:
-                action["last_commit_id"] = self._last_file_commit(
+                last_commit = self._last_file_commit(
                     token, repo_id=repo_id, commit=revision.commit, path=path,
                 )
+                if last_commit is None:
+                    raise HubInvalidResponse("Gitee returned missing file commit history")
+                action["last_commit_id"] = last_commit
             actions.append(action)
         for path in sorted(set(remote) - set(desired)):
+            last_commit = self._last_file_commit(
+                token, repo_id=repo_id, commit=revision.commit, path=path,
+            )
+            if last_commit is None:
+                raise HubInvalidResponse("Gitee returned missing file commit history")
             actions.append({
                 "action": "delete", "path": path,
-                "last_commit_id": self._last_file_commit(
-                    token, repo_id=repo_id, commit=revision.commit, path=path,
-                ),
+                "last_commit_id": last_commit,
             })
         if len(actions) > MAX_SNAPSHOT_FILES:
             raise HubInvalidResponse("Application publication requires too many file operations")
@@ -265,12 +272,16 @@ class GiteeRepository:
 
     def _last_file_commit(
         self, token: AccessToken, *, repo_id: str, commit: str, path: str,
-    ) -> str:
+    ) -> str | None:
         """Resolve the file guard within the already selected immutable revision."""
         _validate_reference(repo_id, commit, path)
         query = urlencode({"sha": commit, "path": path, "per_page": 1})
         history = self._request("GET", f"repos/{repo_id}/commits?{query}", token)
-        if not isinstance(history, list) or len(history) != 1 or not isinstance(history[0], dict):
+        if not isinstance(history, list):
+            raise HubInvalidResponse("Gitee returned invalid file commit history")
+        if len(history) == 0:
+            return None
+        if len(history) != 1 or not isinstance(history[0], dict):
             raise HubInvalidResponse("Gitee returned invalid file commit history")
         file_commit = history[0].get("sha")
         _validate_reference(repo_id, file_commit, path)
@@ -285,6 +296,21 @@ class GiteeRepository:
         self, token: AccessToken, *, repo_id: str, path: str
     ) -> CatalogDocument:
         return self.read_public_catalog(repo_id=repo_id, path=path)
+
+    def read_public_catalog_directory(
+        self, *, repo_id: str, prefix: str
+    ) -> CatalogDirectoryDocument:
+        normalized_prefix = prefix.strip("/") + "/"
+        _validate_reference(repo_id, "0" * 40, f"{normalized_prefix}entry.json")
+        return self.public.read_public_catalog_directory(
+            repo_id=repo_id, prefix=normalized_prefix
+        )
+
+    def read_catalog_directory(
+        self, token: AccessToken, *, repo_id: str, prefix: str
+    ) -> CatalogDirectoryDocument:
+        del token
+        return self.read_public_catalog_directory(repo_id=repo_id, prefix=prefix)
 
     def list_open_catalog_pull_requests(
         self, token: AccessToken, *, repo_id: str, author: str
@@ -361,18 +387,20 @@ class GiteeRepository:
         start = created_branch.get("commit") if isinstance(created_branch, dict) else None
         if not isinstance(start, dict) or start.get("sha") != parent_commit:
             raise HubInvalidResponse("Gitee submission branch did not start at the selected commit")
+        action: dict[str, object] = {
+            "action": "update" if file_commit is not None else "create",
+            "path": path,
+            "content": base64.b64encode(content).decode("ascii"),
+            "encoding": "base64",
+        }
+        if file_commit is not None:
+            action["last_commit_id"] = file_commit
         self._request(
             "POST", f"repos/{fork_id}/commits", token,
             {
                 "branch": branch,
                 "message": title,
-                "actions": [{
-                    "action": "update",
-                    "path": path,
-                    "content": base64.b64encode(content).decode("ascii"),
-                    "encoding": "base64",
-                    "last_commit_id": file_commit,
-                }],
+                "actions": [action],
             },
         )
         if self.get_repository_head(token, repo_id=repo_id).commit != parent_commit:

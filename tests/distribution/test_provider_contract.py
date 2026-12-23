@@ -26,7 +26,7 @@ def test_provider_marketplace_reads_own_catalog_and_fixed_manifest(provider):
     )
     assert len(result.to_dict()['applications']) == 1
     assert hub.calls == [
-        ('catalog', (get_provider(provider).catalog, 'app-list.json')),
+        ('catalog', (get_provider(provider).catalog, 'apps/')),
         ('file', (SPACE_ID, SPACE_COMMIT, 'app.json')),
     ]
 
@@ -97,13 +97,14 @@ def test_providers_submit_fixed_source_to_separate_catalogs(tmp_path, provider, 
     )
     names = [name for name, _ in hub.calls]
     assert not {'ensure', 'upload', 'head'} & set(names)
-    assert ('read_catalog', (config.catalog, 'app-list.json')) in hub.calls
+    assert ('read_catalog_directory', (config.catalog, 'apps/')) in hub.calls
     assert result.source_url == config.source_url(SPACE_ID, SPACE_COMMIT)
     assert result.pr_status == ('already_listed' if state == 'listed' else 'pending')
     if state in ('new', 'update'):
         call = next(value for name, value in hub.calls if name == 'create_pr')
         assert call[0] == config.catalog
-        assert json.loads(call[2]) == [{'repo_id': SPACE_ID, 'commit': SPACE_COMMIT}]
+        assert call[1] == 'apps/com.orulink.demo.json'
+        assert json.loads(call[2]) == {'repo_id': SPACE_ID, 'commit': SPACE_COMMIT}
     else:
         assert 'create_pr' not in names
     if state == 'pending':

@@ -115,7 +115,13 @@ def _read_releases(root: Path, provider: str) -> tuple[FirmwareRelease, ...]:
         ) from None
 
 
-def _cache_catalog(root: Path, provider: str, releases: tuple[FirmwareRelease, ...]) -> None:
+def _cache_catalog(
+    root: Path,
+    provider: str,
+    releases: tuple[FirmwareRelease, ...],
+    *,
+    catalog_commit: str | None = None,
+) -> None:
     state = _catalog_state(root, provider)
     marker = state.with_suffix(".invalid")
     try:
@@ -142,10 +148,86 @@ def _cache_catalog(root: Path, provider: str, releases: tuple[FirmwareRelease, .
             "schema_version": 1,
             "firmwares": [release_record(item) for item in releases],
         })
+        if catalog_commit:
+            try:
+                (root / provider / "catalog_commit.txt").write_text(
+                    catalog_commit, encoding="utf-8"
+                )
+            except OSError:
+                pass
         marker.unlink()
         _UNSAFE_CATALOGS.discard(str(state))
     except OSError:
         raise FirmwareError("Unable to persist the current firmware catalog; retry") from None
+
+
+def _resolve_external_firmware_image(
+    *,
+    provider: str,
+    repo_id: str,
+    commit: str,
+    rel_path: str,
+    cache_root: Path,
+    is_cover: bool,
+    catalog_repo_id: str | None = None,
+    catalog_commit: str | None = None,
+) -> str:
+    """Fetch and permanently cache one immutable firmware icon/cover image by commit."""
+    if not rel_path:
+        return ""
+    if rel_path.startswith("firmwares/") and catalog_repo_id and catalog_commit:
+        target_repo_id = catalog_repo_id
+        target_commit = catalog_commit
+    else:
+        target_repo_id = repo_id
+        target_commit = commit
+    cache_key = hashlib.sha256(
+        f"{target_repo_id}:{target_commit}:{rel_path}".encode("utf-8")
+    ).hexdigest()
+    image_cache = cache_root / provider / "images" / f"{cache_key}.txt"
+    try:
+        if image_cache.is_file():
+            cached = image_cache.read_text(encoding="utf-8").strip()
+            if cached.startswith("data:image/"):
+                return cached
+    except OSError:
+        pass
+
+    raw: bytes | None = None
+    try:
+        if provider == "gitee":
+            from watcherobot.distribution.gitee_git import GiteeGitRepository
+
+            raw = GiteeGitRepository().read_repository_file(
+                repo_id=target_repo_id, commit=target_commit, path=rel_path
+            )
+        else:
+            from huggingface_hub import HfApi
+            from watcherobot.distribution.hf_marketplace import read_bounded_hf_file
+
+            downloaded = HfApi().hf_hub_download(
+                repo_id=target_repo_id,
+                repo_type="dataset",
+                filename=rel_path,
+                revision=target_commit,
+            )
+            raw = read_bounded_hf_file(downloaded)
+    except Exception:
+        return ""
+
+    if not raw:
+        return ""
+    from watcherobot.distribution.marketplace_icons import cover_data_url, image_data_url
+
+    encoded = cover_data_url(raw) if is_cover else image_data_url(raw)
+    if not encoded:
+        return ""
+    try:
+        image_cache.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        image_cache.write_text(encoded, encoding="utf-8")
+    except OSError:
+        pass
+    return encoded
 
 
 def _selected(
@@ -297,16 +379,44 @@ def execute(
                 warnings.append("firmware_catalog_unavailable")
                 try:
                     releases = _read_releases(root, provider)
+                    commit_file = root / provider / "catalog_commit.txt"
+                    if commit_file.is_file():
+                        saved_commit = commit_file.read_text(encoding="utf-8").strip()
+                        if saved_commit:
+                            commit = saved_commit
                 except (FirmwareError, OSError):
                     releases = ()
             else:
-                _cache_catalog(root, provider, releases)
+                _cache_catalog(root, provider, releases, catalog_commit=commit)
             enriched_firmwares: list[dict[str, Any]] = []
             visual_templates: dict[str, dict[str, str]] = {}
+            catalog_repo_id = get_provider(provider).catalog
             for item in releases:
                 if item.withdrawn:
                     continue
                 record = asdict(item)
+                if not record.get("icon_data_url") and item.icon_path:
+                    record["icon_data_url"] = _resolve_external_firmware_image(
+                        provider=provider,
+                        repo_id=item.repo_id,
+                        commit=item.commit,
+                        rel_path=item.icon_path,
+                        cache_root=root,
+                        is_cover=False,
+                        catalog_repo_id=catalog_repo_id,
+                        catalog_commit=commit,
+                    )
+                if not record.get("cover_data_url") and item.cover_path:
+                    record["cover_data_url"] = _resolve_external_firmware_image(
+                        provider=provider,
+                        repo_id=item.repo_id,
+                        commit=item.commit,
+                        rel_path=item.cover_path,
+                        cache_root=root,
+                        is_cover=True,
+                        catalog_repo_id=catalog_repo_id,
+                        catalog_commit=commit,
+                    )
                 missing_icon = not record.get("icon_data_url")
                 missing_cover = not record.get("cover_data_url")
                 if missing_icon or missing_cover:

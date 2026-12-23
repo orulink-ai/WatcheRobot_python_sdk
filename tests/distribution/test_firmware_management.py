@@ -67,13 +67,16 @@ def test_only_owner_can_request_withdrawal_and_review_is_required(
         calls.append(kwargs)
         return SimpleNamespace(url="https://example.com/review")
 
+    from watcherobot.distribution.ports import CatalogDirectoryDocument
+    from watcherobot.firmware.catalog import firmware_catalog_entry_path
+    from watcherobot.firmware.transfer import encode_catalog_entry
+
+    entry_path = firmware_catalog_entry_path(release.firmware_id, release.version)
     hub = SimpleNamespace(
         list_open_catalog_pull_requests=lambda *a, **k: [],
-        read_catalog=lambda *a, **k: CatalogDocument(
+        read_catalog_directory=lambda *a, **k: CatalogDirectoryDocument(
             commit="a" * 40,
-            content=json.dumps(
-                {"schema_version": 1, "firmwares": [release_record(release)]}
-            ).encode(),
+            files=((entry_path, encode_catalog_entry(release)),),
         ),
         create_catalog_pull_request=create,
     )
@@ -100,7 +103,8 @@ def test_only_owner_can_request_withdrawal_and_review_is_required(
         release.firmware_id, release.version, AccessToken("unused")
     )
     assert result["status"] == "pending"
-    assert json.loads(calls[0]["content"])["firmwares"][0]["withdrawn"] is True
+    assert calls[0]["path"] == entry_path
+    assert json.loads(calls[0]["content"])["firmware"]["withdrawn"] is True
 
 
 def test_cached_legacy_package_reports_missing_layout_before_usb(tmp_path):

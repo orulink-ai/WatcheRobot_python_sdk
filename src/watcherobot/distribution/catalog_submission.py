@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from .ports import CatalogDocument, CatalogPullRequest
+from .ports import CatalogDirectoryDocument, CatalogDocument, CatalogPullRequest
 
 
 _FULL_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -15,6 +15,7 @@ _SPACE_ID_PATTERN = re.compile(
 )
 _PULL_REQUEST_TITLE_PREFIX = "WatcherRobot catalog: "
 CATALOG_REPO_ID = "Orulink/watcherobot-app-store"
+CATALOG_DIR = "apps"
 CATALOG_PATH = "app-list.json"
 
 
@@ -72,14 +73,130 @@ class CatalogSubmissionPlan:
 
     status: str
     parent_commit: str
+    path: str = ""
     content: bytes | None = None
     pull_request: CatalogPullRequest | None = None
+
+
+def catalog_entry_path(app_id: str) -> str:
+    """Return the per-application catalog entry path inside the store repository."""
+    if not app_id or "/" in app_id or "\\" in app_id or app_id in {".", ".."}:
+        raise CatalogDocumentError("Invalid application ID for catalog entry path")
+    return f"{CATALOG_DIR}/{app_id}.json"
 
 
 def catalog_pull_request_title(repo_id: str, commit: str) -> str:
     """Return the stable title used to identify one pending commit."""
 
     return f"{_PULL_REQUEST_TITLE_PREFIX}{repo_id}@{commit}"
+
+
+def parse_catalog_entry(content: bytes, *, expected_app_id: str | None = None) -> CatalogEntry:
+    """Decode one per-application JSON file from ``apps/<app_id>.json``."""
+    try:
+        item = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CatalogDocumentError(
+            "Official Application catalog entry is not valid UTF-8 JSON"
+        ) from exc
+    if not isinstance(item, dict) or set(item) != {"repo_id", "commit"}:
+        raise CatalogDocumentError(
+            "Each catalog entry must contain only repo_id and commit"
+        )
+    entry = validate_catalog_reference(item["repo_id"], item["commit"])
+    if expected_app_id is not None:
+        expected_repo_name = f"WatcherRobot-{expected_app_id}"
+        if entry.repo_id.split("/", 1)[1] != expected_repo_name:
+            raise CatalogDocumentError(
+                f"Catalog entry path does not match repo_id: {entry.repo_id}"
+            )
+    return entry
+
+
+def parse_catalog_directory_entries(
+    files: tuple[tuple[str, bytes], ...],
+) -> tuple[CatalogEntry, ...]:
+    """Decode all ``apps/<app_id>.json`` entries from an immutable catalog directory."""
+    prefix = f"{CATALOG_DIR}/"
+    entries: list[CatalogEntry] = []
+    seen_repo_ids: set[str] = set()
+    seen_app_ids: set[str] = set()
+    for rel_path, content in sorted(files, key=lambda pair: pair[0]):
+        if not rel_path.startswith(prefix) or not rel_path.endswith(".json"):
+            raise CatalogDocumentError(f"Unexpected catalog entry path: {rel_path}")
+        stem = rel_path[len(prefix) : -len(".json")]
+        if not stem or "/" in stem:
+            raise CatalogDocumentError(f"Invalid application catalog entry path: {rel_path}")
+        if stem.casefold() in seen_app_ids:
+            raise CatalogDocumentError(f"Catalog contains duplicate application entry: {stem}")
+        entry = parse_catalog_entry(content, expected_app_id=stem)
+        if entry.repo_id in seen_repo_ids:
+            raise CatalogDocumentError(
+                f"Catalog contains duplicate repo_id: {entry.repo_id}"
+            )
+        seen_app_ids.add(stem.casefold())
+        seen_repo_ids.add(entry.repo_id)
+        entries.append(entry)
+    return tuple(entries)
+
+
+def plan_catalog_entry_submission(
+    document: CatalogDirectoryDocument,
+    *,
+    open_pull_requests: tuple[CatalogPullRequest, ...],
+    app_id: str,
+    repo_id: str,
+    commit: str,
+) -> CatalogSubmissionPlan:
+    """Plan an idempotent conflict-free per-application file update."""
+    entry_path = catalog_entry_path(app_id)
+    validate_catalog_reference(repo_id, commit)
+    entries = parse_catalog_directory_entries(document.files)
+    current = next(
+        (entry for entry in entries if entry.repo_id == repo_id),
+        None,
+    )
+    if current is not None and current.commit == commit:
+        return CatalogSubmissionPlan(
+            status="already_listed",
+            parent_commit=document.commit,
+            path=entry_path,
+        )
+
+    matching_pull_requests = tuple(
+        pull_request
+        for pull_request in open_pull_requests
+        if pull_request.title.startswith(
+            f"{_PULL_REQUEST_TITLE_PREFIX}{repo_id}@"
+        )
+    )
+    if len(matching_pull_requests) > 1:
+        raise CatalogPullRequestConflict(matching_pull_requests[0])
+    if matching_pull_requests:
+        existing = matching_pull_requests[0]
+        if existing.title == catalog_pull_request_title(repo_id, commit):
+            return CatalogSubmissionPlan(
+                status="pending",
+                parent_commit=document.commit,
+                path=entry_path,
+                pull_request=existing,
+            )
+        raise CatalogPullRequestConflict(existing)
+
+    encoded = (
+        json.dumps(
+            CatalogEntry(repo_id=repo_id, commit=commit).to_dict(),
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n"
+    ).encode("utf-8")
+    return CatalogSubmissionPlan(
+        status="create",
+        parent_commit=document.commit,
+        path=entry_path,
+        content=encoded,
+    )
 
 
 def plan_catalog_submission(

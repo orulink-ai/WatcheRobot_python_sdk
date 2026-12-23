@@ -79,7 +79,7 @@ def test_submit_uses_published_snapshot_and_never_uploads_source(
         "read_repository_file",
         "read_repository_file",
         "read_repository_file",
-        "read_catalog",
+        "read_catalog_directory",
         "list_prs",
         "create_pr",
     ]
@@ -93,14 +93,16 @@ def test_submit_uses_published_snapshot_and_never_uploads_source(
     create_pr_call = hub.calls[-1][1]
     assert isinstance(create_pr_call, tuple)
     assert create_pr_call[0] == CATALOG_REPO
+    assert create_pr_call[1] == "apps/com.orulink.demo.json"
     assert create_pr_call[3] == CATALOG_COMMIT
     assert create_pr_call[4] == catalog_pull_request_title(
         SPACE_ID,
         SPACE_COMMIT,
     )
-    assert json.loads(create_pr_call[2]) == [
-        {"repo_id": SPACE_ID, "commit": SPACE_COMMIT}
-    ]
+    assert json.loads(create_pr_call[2]) == {
+        "repo_id": SPACE_ID,
+        "commit": SPACE_COMMIT,
+    }
     description = create_pr_call[5]
     assert isinstance(description, str)
     assert "| Name | Demo |" in description
@@ -178,7 +180,7 @@ def test_submit_allows_missing_icon_and_uses_default_display(
         "head",
         "read_repository_file",
         "read_repository_file",
-        "read_catalog",
+        "read_catalog_directory",
         "list_prs",
         "create_pr",
     ]

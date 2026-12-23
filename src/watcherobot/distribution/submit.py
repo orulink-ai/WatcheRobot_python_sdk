@@ -14,11 +14,11 @@ from watcherobot.runtime.daemon.application.manifest import (
 )
 
 from .catalog_submission import (
-    CATALOG_PATH,
+    CATALOG_DIR,
     CatalogDocumentError,
     CatalogPullRequestConflict,
     catalog_pull_request_title,
-    plan_catalog_submission,
+    plan_catalog_entry_submission,
 )
 from .check import ApplicationCheckResult, check_application
 from .events import ErrorCode, EventSink, ProgressEvent
@@ -266,19 +266,20 @@ def submit_application(
         )
     )
     try:
-        catalog = publish_hub.read_catalog(
+        catalog = publish_hub.read_catalog_directory(
             token,
             repo_id=get_provider(provider).catalog,
-            path=CATALOG_PATH,
+            prefix=f"{CATALOG_DIR}/",
         )
         open_pull_requests = publish_hub.list_open_catalog_pull_requests(
             token,
             repo_id=get_provider(provider).catalog,
             author=identity.username,
         )
-        plan = plan_catalog_submission(
+        plan = plan_catalog_entry_submission(
             catalog,
             open_pull_requests=open_pull_requests,
+            app_id=local_application.app_id,
             repo_id=repo_id,
             commit=revision.commit,
         )
@@ -326,7 +327,7 @@ def submit_application(
         pull_request = publish_hub.create_catalog_pull_request(
             token,
             repo_id=get_provider(provider).catalog,
-            path=CATALOG_PATH,
+            path=plan.path,
             content=plan.content,
             parent_commit=plan.parent_commit,
             title=catalog_pull_request_title(repo_id, revision.commit),

@@ -13,9 +13,9 @@ from watcherobot.runtime.daemon.application.manifest import (
 )
 
 from .catalog_submission import (
-    CATALOG_PATH,
+    CATALOG_DIR,
     CatalogDocumentError,
-    parse_catalog_entries,
+    parse_catalog_directory_entries,
 )
 from .events import ErrorCode, EventSink, ProgressEvent
 from .providers import get_provider
@@ -179,9 +179,9 @@ def load_official_marketplace(
         )
     )
     try:
-        document = hub.read_public_catalog(
+        document = hub.read_public_catalog_directory(
             repo_id=get_provider(provider).catalog,
-            path=CATALOG_PATH,
+            prefix=f"{CATALOG_DIR}/",
         )
     except HubError as exc:
         raise MarketplaceError(
@@ -191,7 +191,7 @@ def load_official_marketplace(
         ) from exc
 
     try:
-        entries = parse_catalog_entries(document.content)
+        entries = parse_catalog_directory_entries(document.files)
     except CatalogDocumentError as exc:
         raise MarketplaceError(
             ErrorCode.CATALOG_INVALID,

@@ -19,6 +19,7 @@ from watcherobot.application.images import MAX_APPLICATION_IMAGE_BYTES
 from .byte_progress import snapshot_progress_bar
 
 from .ports import (
+    CatalogDirectoryDocument,
     CatalogDocument,
     SnapshotProgress,
     HubFileNotFound,
@@ -73,6 +74,51 @@ class HuggingFaceMarketplaceHubClient:
         except Exception as exc:
             _raise_public_error(exc, not_found="file")
         return CatalogDocument(content=content, commit=commit)
+
+    def read_public_catalog_directory(
+        self,
+        *,
+        repo_id: str,
+        prefix: str,
+    ) -> CatalogDirectoryDocument:
+        normalized_prefix = prefix.strip("/") + "/"
+        _validate_repo_path(f"{normalized_prefix}entry.json")
+        api = self._api_factory()
+        try:
+            info = api.repo_info(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision="main",
+            )
+            commit = _full_commit(getattr(info, "sha", None))
+            downloaded_root = api.snapshot_download(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision=commit,
+                allow_patterns=[
+                    f"{normalized_prefix}*.json",
+                    f"{normalized_prefix}**/*.json",
+                ],
+            )
+            if not isinstance(downloaded_root, str) or not downloaded_root:
+                raise HubInvalidResponse(
+                    "Hugging Face catalog snapshot returned an invalid local path"
+                )
+            root_path = Path(downloaded_root)
+            prefix_dir = root_path / Path(*normalized_prefix.strip("/").split("/"))
+            entries: list[tuple[str, bytes]] = []
+            if prefix_dir.is_dir():
+                for file_path in sorted(prefix_dir.rglob("*.json")):
+                    if not file_path.is_file() or file_path.is_symlink():
+                        continue
+                    rel_path = file_path.relative_to(root_path).as_posix()
+                    entries.append((rel_path, _read_downloaded_file(str(file_path))))
+            entries.sort(key=lambda item: item[0])
+        except HubInvalidResponse:
+            raise
+        except Exception as exc:
+            _raise_public_error(exc, not_found="file")
+        return CatalogDirectoryDocument(commit=commit, files=tuple(entries))
 
     def read_repository_file(
         self,

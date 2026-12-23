@@ -266,17 +266,18 @@ def test_platform_publish_submit_and_withdraw_isolate_branded_versions(tmp_path,
         asset_id=10,
         download_url=f"https://gitee.com/{repo}/releases/download/v2.3.11/firmware.zip",
     )
-    submitted_docs: list[dict[str, object]] = []
+    from watcherobot.distribution.ports import CatalogDirectoryDocument
+    from watcherobot.firmware.transfer import encode_catalog_entry
+
+    submitted_entries: list[tuple[str, dict[str, object]]] = []
 
     def fake_create_pr(*args, **kwargs):
-        submitted_docs.append(json.loads(kwargs["content"].decode("utf-8")))
+        submitted_entries.append((kwargs["path"], json.loads(kwargs["content"].decode("utf-8"))))
         return SimpleNamespace(url="https://example.com/pr/1")
 
-    catalog_bytes = json.dumps(
-        {"schema_version": 1, "firmwares": [release_record(std_release)]}
-    ).encode("utf-8")
+    std_entry = ("firmwares/com.example.firmware/2.3.11.json", encode_catalog_entry(std_release))
     fake_repo = SimpleNamespace(
-        read_catalog=lambda *a, **k: CatalogDocument(commit="3" * 40, content=catalog_bytes),
+        read_catalog_directory=lambda *a, **k: CatalogDirectoryDocument(commit="3" * 40, files=(std_entry,)),
         list_open_catalog_pull_requests=lambda *a, **k: [],
         create_catalog_pull_request=fake_create_pr,
     )
@@ -286,10 +287,16 @@ def test_platform_publish_submit_and_withdraw_isolate_branded_versions(tmp_path,
     backend = FirmwarePlatform("gitee")
     monkeypatch.setattr(backend, "_gitee", lambda *a, **k: {"login": "author"})
     backend.submit(published, AccessToken("secret"), cache_root=tmp_path / "cache")
-    assert [item["version"] for item in submitted_docs[-1]["firmwares"]] == ["2.3.11", "2.3.11-joby"]
+    assert submitted_entries[-1][0] == "firmwares/com.example.firmware/2.3.11-joby.json"
+    assert submitted_entries[-1][1]["firmware"]["version"] == "2.3.11-joby"
 
-    combined_bytes = json.dumps(submitted_docs[-1]).encode("utf-8")
-    fake_repo.read_catalog = lambda *a, **k: CatalogDocument(commit="4" * 40, content=combined_bytes)
+    joby_entry = (
+        submitted_entries[-1][0],
+        json.dumps(submitted_entries[-1][1]).encode("utf-8"),
+    )
+    fake_repo.read_catalog_directory = lambda *a, **k: CatalogDirectoryDocument(
+        commit="4" * 40, files=(std_entry, joby_entry)
+    )
     backend.request_withdrawal("com.example.firmware", "v2.3.11-joby", AccessToken("secret"))
-    after_withdraw = {item["version"]: item["withdrawn"] for item in submitted_docs[-1]["firmwares"]}
-    assert after_withdraw == {"2.3.11": False, "2.3.11-joby": True}
+    assert submitted_entries[-1][0] == "firmwares/com.example.firmware/2.3.11-joby.json"
+    assert submitted_entries[-1][1]["firmware"]["withdrawn"] is True

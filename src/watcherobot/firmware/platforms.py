@@ -21,10 +21,47 @@ from watcherobot.distribution.hf_publish import HuggingFacePublishHubClient
 from watcherobot.distribution.ports import AccessToken
 from watcherobot.distribution.providers import get_provider
 
-from .catalog import CATALOG_PATH, FirmwareRelease, parse_catalog
+from .catalog import (
+    CATALOG_DIR,
+    FirmwareRelease,
+    firmware_catalog_entry_path,
+    parse_catalog_directory,
+)
 from .contract import FirmwareError, normalize_version, version_key
 from .package import inspect_package
-from .transfer import Progress, acquire_package, release_record, validate_release
+from .transfer import (
+    Progress,
+    acquire_package,
+    encode_catalog_entry,
+    release_record,
+    validate_release,
+)
+
+
+_DATA_URL_MIME_TO_EXT = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+}
+
+
+def _decode_inline_image(data_url: str, *, stem: str) -> tuple[str, bytes] | None:
+    if not data_url:
+        return None
+    header, separator, encoded = data_url.partition(",")
+    if not separator or not header.startswith("data:") or not header.endswith(";base64"):
+        raise FirmwareError(f"Invalid firmware {stem} image encoding")
+    mime = header[len("data:") : -len(";base64")]
+    ext = _DATA_URL_MIME_TO_EXT.get(mime)
+    if ext is None:
+        raise FirmwareError(f"Unsupported firmware {stem} image type")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise FirmwareError(f"Invalid firmware {stem} image payload") from exc
+    return f"{stem}.{ext}", raw
 
 
 def _commit(value: Any) -> str:
@@ -82,10 +119,12 @@ class FirmwarePlatform:
             if self.provider == "huggingface"
             else GiteeGitRepository()
         )
-        document = reader.read_public_catalog(
-            repo_id=get_provider(self.provider).catalog, path=CATALOG_PATH
+        document = reader.read_public_catalog_directory(
+            repo_id=get_provider(self.provider).catalog, prefix=f"{CATALOG_DIR}/"
         )
-        return document.commit, parse_catalog(document.content, provider=self.provider)
+        return document.commit, parse_catalog_directory(
+            document.files, provider=self.provider
+        )
 
     def _gitee(
         self,
@@ -158,6 +197,11 @@ class FirmwarePlatform:
         package = inspect_publication(path).package
         release_version = normalize_version(package.version)
         metadata = json.dumps(asdict(package), ensure_ascii=True).encode()
+        decoded_icon = _decode_inline_image(package.icon_data_url, stem="icon")
+        decoded_cover = _decode_inline_image(package.cover_data_url, stem="cover")
+        prefix = f"versions/{release_version}/"
+        icon_path = prefix + decoded_icon[0] if decoded_icon is not None else ""
+        cover_path = prefix + decoded_cover[0] if decoded_cover is not None else ""
         emit(stage="preparing_upload", total_bytes=package.size)
         if self.provider == "huggingface":
             api = self.hf_factory(token.value)
@@ -188,7 +232,6 @@ class FirmwarePlatform:
                 )
                 info = api.repo_info(repo_id=repo, repo_type="dataset")
             head = _commit(info.sha)
-            prefix = f"versions/{release_version}/"
             existing_paths = api.get_paths_info(
                 repo_id=repo,
                 repo_type="dataset",
@@ -233,8 +276,8 @@ class FirmwarePlatform:
                         name=package.name,
                         description=package.description,
                         inference_model=package.inference_model,
-                        icon_data_url=package.icon_data_url,
-                        cover_data_url=package.cover_data_url,
+                        icon_path=icon_path,
+                        cover_path=cover_path,
                         author=package.author,
                         notes=package.notes,
                         skus=package.skus,
@@ -242,19 +285,32 @@ class FirmwarePlatform:
                     )
                 )
             # HF handles LFS/Xet; report stages rather than fabricate wire bytes from file reads.
+            operations_list: list[CommitOperationAdd] = [
+                CommitOperationAdd(
+                    path_in_repo=prefix + "firmware.zip", path_or_fileobj=Path(path)
+                ),
+                CommitOperationAdd(
+                    path_in_repo=prefix + "release.json", path_or_fileobj=metadata
+                ),
+            ]
+            if decoded_icon is not None:
+                operations_list.append(
+                    CommitOperationAdd(
+                        path_in_repo=icon_path, path_or_fileobj=decoded_icon[1]
+                    )
+                )
+            if decoded_cover is not None:
+                operations_list.append(
+                    CommitOperationAdd(
+                        path_in_repo=cover_path, path_or_fileobj=decoded_cover[1]
+                    )
+                )
             result = api.create_commit(
                 repo_id=repo,
                 repo_type="dataset",
                 parent_commit=head,
                 commit_message=f"Publish firmware {package.version}",
-                operations=[
-                    CommitOperationAdd(
-                        path_in_repo=prefix + "firmware.zip", path_or_fileobj=Path(path)
-                    ),
-                    CommitOperationAdd(
-                        path_in_repo=prefix + "release.json", path_or_fileobj=metadata
-                    ),
-                ],
+                operations=operations_list,
             )
             release = FirmwareRelease(
                 "huggingface",
@@ -307,6 +363,29 @@ class FirmwarePlatform:
                 commit = _commit(existing.get("target_commitish"))
                 remote_release = existing
             else:
+                for asset_rel_path, asset_bytes in (
+                    (icon_path, decoded_icon[1]) if decoded_icon is not None else ("", b""),
+                    (cover_path, decoded_cover[1]) if decoded_cover is not None else ("", b""),
+                ):
+                    if not asset_rel_path:
+                        continue
+                    existing_asset = self._gitee(
+                        "GET",
+                        f"repos/{repo}/contents/{asset_rel_path}",
+                        token,
+                        allow_missing=True,
+                    )
+                    if existing_asset is None or existing_asset == []:
+                        self._gitee(
+                            "POST",
+                            f"repos/{repo}/contents/{asset_rel_path}",
+                            token,
+                            json={
+                                "branch": information["default_branch"],
+                                "content": base64.b64encode(asset_bytes).decode(),
+                                "message": f"Publish firmware asset {asset_rel_path}",
+                            },
+                        )
                 meta_path = f"versions/{release_version}/manifest.json"
                 existing_meta = self._gitee(
                     "GET",
@@ -410,8 +489,8 @@ class FirmwarePlatform:
                 name=package.name,
                 description=package.description,
                 inference_model=package.inference_model,
-                icon_data_url=package.icon_data_url,
-                cover_data_url=package.cover_data_url,
+                icon_path=icon_path,
+                cover_path=cover_path,
                 author=package.author,
                 notes=package.notes,
                 skus=package.skus,
@@ -438,10 +517,12 @@ class FirmwarePlatform:
             else GiteeRepository()
         )
         catalog_repo = get_provider(self.provider).catalog
-        document = repository.read_catalog(
-            token, repo_id=catalog_repo, path=CATALOG_PATH
+        document = repository.read_catalog_directory(
+            token, repo_id=catalog_repo, prefix=f"{CATALOG_DIR}/"
         )
-        releases = list(parse_catalog(document.content, provider=self.provider))
+        releases = list(
+            parse_catalog_directory(document.files, provider=self.provider)
+        )
         selected = next(
             (
                 item
@@ -459,18 +540,9 @@ class FirmwarePlatform:
             )
         if selected.withdrawn:
             return {"status": "already_withdrawn"}
-        releases = [
-            replace(item, withdrawn=True) if item == selected else item
-            for item in releases
-        ]
-        content = json.dumps(
-            {
-                "schema_version": 1,
-                "firmwares": [release_record(item) for item in releases],
-            },
-            ensure_ascii=True,
-            indent=2,
-        ).encode("utf-8")
+        updated = replace(selected, withdrawn=True)
+        entry_path = firmware_catalog_entry_path(updated.firmware_id, updated.version)
+        content = encode_catalog_entry(updated)
         title = f"Withdraw firmware: {identity}@{selected.version}"
         for existing in repository.list_open_catalog_pull_requests(
             token, repo_id=catalog_repo, author=str(username)
@@ -480,7 +552,7 @@ class FirmwarePlatform:
         result = repository.create_catalog_pull_request(
             token,
             repo_id=catalog_repo,
-            path=CATALOG_PATH,
+            path=entry_path,
             content=content,
             parent_commit=document.commit,
             title=title,
@@ -510,10 +582,12 @@ class FirmwarePlatform:
             else GiteeRepository()
         )
         catalog_repo = get_provider(self.provider).catalog
-        document = repository.read_catalog(
-            token, repo_id=catalog_repo, path=CATALOG_PATH
+        document = repository.read_catalog_directory(
+            token, repo_id=catalog_repo, prefix=f"{CATALOG_DIR}/"
         )
-        releases = list(parse_catalog(document.content, provider=self.provider))
+        releases = list(
+            parse_catalog_directory(document.files, provider=self.provider)
+        )
         for item in releases:
             if item.firmware_id == release.firmware_id and version_key(
                 item.version
@@ -540,17 +614,10 @@ class FirmwarePlatform:
                         "Firmware version has been withdrawn; maintainer review is required"
                     )
                 return {"status": "already_listed"}
-        releases.append(release)
-        content = json.dumps(
-            {
-                "schema_version": 1,
-                "firmwares": [release_record(item) for item in releases],
-            },
-            ensure_ascii=True,
-            indent=2,
-        ).encode()
-        # Validate the full candidate, including the total catalog byte budget.
-        parse_catalog(content, provider=self.provider)
+        entry_path = firmware_catalog_entry_path(release.firmware_id, release.version)
+        content = encode_catalog_entry(release)
+        # Validate the per-version candidate entry before opening a PR.
+        validate_release(release)
         title = f"WatcherRobot firmware: {release.firmware_id}@{release.version} {release.sha256[:12]}"
         identity = (
             self.hf_factory(token.value).whoami()["name"]
@@ -565,7 +632,7 @@ class FirmwarePlatform:
         result = repository.create_catalog_pull_request(
             token,
             repo_id=catalog_repo,
-            path=CATALOG_PATH,
+            path=entry_path,
             parent_commit=document.commit,
             title=title,
             description="Review ESP32 firmware metadata, compatibility and package digest.",
