@@ -71,15 +71,19 @@ class SubmitResult:
     source_url: str
     pr_url: str
     pr_status: str
+    warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "repo_id": self.repo_id,
             "commit": self.commit,
             "source_url": self.source_url,
             "pr_url": self.pr_url,
             "pr_status": self.pr_status,
         }
+        if self.warnings:
+            result["warnings"] = list(self.warnings)
+        return result
 
 
 def submit_application(
@@ -104,16 +108,25 @@ def submit_application(
         watcherobot_version=watcherobot_version,
     )
     _validate_submission_metadata(local_application)
+    firmware_review_status: str | None = None
+    warnings: list[str] = []
     if local_application.requires_firmware and local_application.requires_firmware.mode == "required":
-        from watcherobot.firmware.platforms import FirmwarePlatform
-        from watcherobot.firmware.catalog import resolve_release
-        from watcherobot.firmware.contract import FirmwareError
-
-        try:
-            _, releases = FirmwarePlatform(provider).catalog()
-            resolve_release(local_application.requires_firmware, releases, provider=provider)
-        except FirmwareError as exc:
-            raise ApplicationManifestError("Required firmware must be reviewed in the same provider first") from exc
+        firmware_review_status, firmware_warning = _check_required_firmware_status(
+            local_application.requires_firmware,
+            provider=provider,
+        )
+        if firmware_warning is not None:
+            warnings.append(firmware_warning)
+            events.emit(
+                ProgressEvent(
+                    stage="checking_firmware",
+                    message=firmware_warning,
+                    data={
+                        "firmware_id": local_application.requires_firmware.firmware_id,
+                        "status": firmware_review_status,
+                    },
+                )
+            )
 
     events.emit(
         ProgressEvent(
@@ -305,6 +318,7 @@ def submit_application(
             source_url=revision.url,
             pr_url=plan.pull_request.url,
             pr_status="pending",
+            warnings=tuple(warnings),
         )
 
     assert plan.content is not None
@@ -322,6 +336,7 @@ def submit_application(
                 repo_id=repo_id,
                 commit=revision.commit,
                 source_url=revision.url,
+                firmware_review_status=firmware_review_status,
             ),
         )
     except HubForkOutOfDate as exc:
@@ -365,7 +380,38 @@ def submit_application(
         source_url=revision.url,
         pr_url=pull_request.url,
         pr_status="pending",
+        warnings=tuple(warnings),
     )
+
+
+def _check_required_firmware_status(
+    requirement: object,
+    *,
+    provider: str,
+) -> tuple[str, str | None]:
+    """Check whether a required firmware is already in the reviewed catalog without blocking submission."""
+    from watcherobot.firmware.catalog import resolve_release
+    from watcherobot.firmware.contract import FirmwareError, FirmwareRequirement
+    from watcherobot.firmware.platforms import FirmwarePlatform
+
+    assert isinstance(requirement, FirmwareRequirement)
+    try:
+        _, releases = FirmwarePlatform(provider).catalog()
+        resolve_release(requirement, releases, provider=provider)
+    except FirmwareError:
+        return (
+            "pending_review",
+            f"Required firmware '{requirement.firmware_id}' ({requirement.version_spec}) "
+            f"is not yet in the reviewed {provider} firmware catalog; "
+            "reviewers must merge the firmware submission before merging this Application PR",
+        )
+    except Exception:
+        return (
+            "unavailable",
+            f"Unable to verify required firmware '{requirement.firmware_id}' "
+            f"in the {provider} firmware catalog; reviewers must confirm it is approved before merging",
+        )
+    return "reviewed", None
 
 
 def _validate_submission_metadata(
@@ -394,6 +440,7 @@ def _catalog_pull_request_description(
     repo_id: str,
     commit: str,
     source_url: str,
+    firmware_review_status: str | None = None,
 ) -> str:
     raw_segment = "resolve" if provider == "huggingface" else "raw"
     repo_base = get_provider(provider).repository_url(repo_id)
@@ -417,7 +464,7 @@ def _catalog_pull_request_description(
         ", ".join(f"`{dependency}`" for dependency in application.dependencies)
         or "None"
     )
-    rows = (
+    rows_list: list[tuple[str, str]] = [
         ("Name", _markdown_table_text(application.name)),
         ("Application ID", f"`{application.app_id}`"),
         ("Version", f"`{application.version}`"),
@@ -439,15 +486,45 @@ def _catalog_pull_request_description(
         ("Dependencies", dependencies),
         ("Icon", icon_value),
         ("Images", images_value),
-    )
+    ]
+    firmware_notice = ""
+    if application.requires_firmware is not None:
+        req = application.requires_firmware
+        if req.mode == "required":
+            status_label = {
+                "reviewed": "Reviewed",
+                "pending_review": "Pending firmware review",
+                "unavailable": "Catalog lookup unavailable (verify before merge)",
+            }.get(firmware_review_status or "", "Pending firmware review")
+            rows_list.append(
+                (
+                    "Required firmware",
+                    f"`{_markdown_table_text(req.firmware_id)}` "
+                    f"(`{_markdown_table_text(req.version_spec)}`, "
+                    f"recommended `{_markdown_table_text(req.recommended_version)}`) — {status_label}",
+                )
+            )
+            if firmware_review_status != "reviewed":
+                firmware_notice = (
+                    "\n\n> **Firmware dependency notice**: "
+                    f"Required firmware `{_markdown_table_text(req.firmware_id)}` "
+                    f"(`{_markdown_table_text(req.version_spec)}`, "
+                    f"recommended `{_markdown_table_text(req.recommended_version)}`) "
+                    f"is not confirmed in the reviewed `{provider}` firmware catalog yet. "
+                    "Please review and merge the matching firmware submission **before** "
+                    "merging this Application pull request."
+                )
+        else:
+            rows_list.append(("Required firmware", "Not required"))
     table = "\n".join(
         ["| Field | Value |", "| --- | --- |"]
-        + [f"| {label} | {value} |" for label, value in rows]
+        + [f"| {label} | {value} |" for label, value in rows_list]
     )
     return (
         "# Application review\n\n"
         f"{icon_preview}"
         f"{table}"
+        f"{firmware_notice}"
         f"{gallery_section}\n\n"
         f"[View fixed source]({source_url})\n\n"
         f"Space: `{repo_id}`  \n"

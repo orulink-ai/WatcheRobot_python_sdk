@@ -734,6 +734,8 @@ def _print_submit_result(result: SubmitResult) -> None:
     ]
     if result.pr_url:
         fields.append(("Catalog PR", result.pr_url))
+    for warning in result.warnings:
+        fields.append(("Warning", warning))
     _print_labeled_block("Catalog submission ready", tuple(fields))
 
 

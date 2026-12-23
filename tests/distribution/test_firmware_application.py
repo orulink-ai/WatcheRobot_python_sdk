@@ -108,14 +108,14 @@ def test_submission_uses_the_existing_application_catalog(
     path.write_text(json.dumps(value))
     hub = FakePublishHub(remote_manifest=path.read_bytes())
     monkeypatch.setattr(FirmwarePlatform, "catalog", lambda self: ("a" * 40, ()))
+    result = _submit(project, hub)
+    writes = [args for name, args in hub.calls if name == "create_pr"]
+    assert writes[0][1] == "app-list.json"
     if required:
-        with pytest.raises(ApplicationManifestError, match="reviewed"):
-            _submit(project, hub)
-        assert not hub.calls
+        assert len(result.warnings) == 1
+        assert "Pending firmware review" in writes[0][5]
     else:
-        _submit(project, hub)
-        writes = [args for name, args in hub.calls if name == "create_pr"]
-        assert writes[0][1] == "app-list.json"
+        assert result.warnings == ()
 
 
 @pytest.mark.parametrize("provider", ["huggingface", "gitee"])

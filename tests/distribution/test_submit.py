@@ -275,3 +275,121 @@ def test_invalid_remote_catalog_has_stable_error(tmp_path: Path) -> None:
         _submit(tmp_path, hub)
 
     assert captured.value.code is ErrorCode.CATALOG_INVALID
+
+
+def _required_firmware_manifest() -> dict[str, object]:
+    return {
+        "mode": "required",
+        "firmware_id": "com.example.firmware",
+        "version_spec": ">=1.0.0,<2.0.0",
+        "recommended_version": "1.2.0",
+        "tested_versions": ["1.2.0"],
+    }
+
+
+def test_submit_allows_pending_required_firmware_and_notes_review_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from watcherobot.firmware import platforms
+
+    req = _required_firmware_manifest()
+    write_application(tmp_path, requires_firmware=req)
+    manifest_bytes = (tmp_path / "app.json").read_bytes()
+    hub = FakePublishHub(remote_manifest=manifest_bytes)
+
+    class EmptyFirmwarePlatform:
+        def __init__(self, provider: str) -> None:
+            self.provider = provider
+
+        def catalog(self):
+            return "f" * 40, ()
+
+    monkeypatch.setattr(platforms, "FirmwarePlatform", EmptyFirmwarePlatform)
+
+    result = _submit(tmp_path, hub)
+
+    assert result.pr_status == "pending"
+    assert len(result.warnings) == 1
+    assert "com.example.firmware" in result.warnings[0]
+    assert result.to_dict()["warnings"] == list(result.warnings)
+    create_pr_call = next(payload for name, payload in hub.calls if name == "create_pr")
+    description = str(create_pr_call[5])
+    assert "Required firmware" in description
+    assert "Pending firmware review" in description
+    assert "before" in description.lower()
+
+
+def test_submit_marks_reviewed_required_firmware_without_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from watcherobot.firmware import platforms
+    from watcherobot.firmware.catalog import FirmwareRelease
+
+    req = _required_firmware_manifest()
+    write_application(tmp_path, requires_firmware=req)
+    manifest_bytes = (tmp_path / "app.json").read_bytes()
+    hub = FakePublishHub(remote_manifest=manifest_bytes)
+
+    reviewed_release = FirmwareRelease(
+        provider="huggingface",
+        firmware_id="com.example.firmware",
+        version="1.2.0",
+        repo_id="orulink/WatcherRobot-Firmware-com.example.firmware",
+        commit="a" * 40,
+        size=1024,
+        sha256="b" * 64,
+        withdrawn=False,
+        path="releases/1.2.0/firmware.zip",
+    )
+
+    class ReviewedFirmwarePlatform:
+        def __init__(self, provider: str) -> None:
+            self.provider = provider
+
+        def catalog(self):
+            return "f" * 40, (reviewed_release,)
+
+    monkeypatch.setattr(platforms, "FirmwarePlatform", ReviewedFirmwarePlatform)
+
+    result = _submit(tmp_path, hub)
+
+    assert result.pr_status == "pending"
+    assert result.warnings == ()
+    assert "warnings" not in result.to_dict()
+    create_pr_call = next(payload for name, payload in hub.calls if name == "create_pr")
+    description = str(create_pr_call[5])
+    assert "Required firmware" in description
+    assert "Reviewed" in description
+    assert "Pending firmware review" not in description
+
+
+def test_submit_does_not_block_when_firmware_catalog_lookup_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from watcherobot.firmware import platforms
+
+    req = _required_firmware_manifest()
+    write_application(tmp_path, requires_firmware=req)
+    manifest_bytes = (tmp_path / "app.json").read_bytes()
+    hub = FakePublishHub(remote_manifest=manifest_bytes)
+
+    class FailingFirmwarePlatform:
+        def __init__(self, provider: str) -> None:
+            self.provider = provider
+
+        def catalog(self):
+            raise RuntimeError("transient network error")
+
+    monkeypatch.setattr(platforms, "FirmwarePlatform", FailingFirmwarePlatform)
+
+    result = _submit(tmp_path, hub)
+
+    assert result.pr_status == "pending"
+    assert len(result.warnings) == 1
+    create_pr_call = next(payload for name, payload in hub.calls if name == "create_pr")
+    description = str(create_pr_call[5])
+    assert "Required firmware" in description
+    assert "Unavailable" in description or "verify" in description.lower()
