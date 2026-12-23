@@ -1,5 +1,11 @@
 # 更新日志
 
+## [0.1.20] - 待发布
+
+- 允许应用与配套固件并行提审（应用先上架时返回配套固件状态提示）。
+- 商店目录全面迁移为独立文件结构（`apps/<app_id>.json`、`firmwares/<firmware_id>/<version>.json`），彻底消除并发提 PR 冲突。
+- 固件图片外置与按 commit 永久落盘缓存（`icon_path` / `cover_path`，不再在目录 JSON 内嵌 base64）。
+
 ## [0.1.19] - 待发布
 
 - 用户指令：基于最新 main 准备 SDK v0.1.19 正式版并发布 PyPI
