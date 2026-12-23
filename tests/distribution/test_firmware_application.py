@@ -110,7 +110,7 @@ def test_submission_uses_the_existing_application_catalog(
     monkeypatch.setattr(FirmwarePlatform, "catalog", lambda self: ("a" * 40, ()))
     result = _submit(project, hub)
     writes = [args for name, args in hub.calls if name == "create_pr"]
-    assert writes[0][1] == "app-list.json"
+    assert writes[0][1] == "apps/com.example.demo.json"
     if required:
         assert len(result.warnings) == 1
         assert "Pending firmware review" in writes[0][5]

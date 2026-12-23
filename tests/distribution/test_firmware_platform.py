@@ -288,8 +288,8 @@ def test_firmware_submission_only_changes_separate_catalog_and_detects_version_c
         == "pending"
     )
     writes = [args for name, args in hub.calls if name == "create_pr"]
-    assert writes[0][1] == "firmware-list.json"
-    assert json.loads(writes[0][2])["firmwares"][0]["sha256"] == release.sha256
+    assert writes[0][1] == f"firmwares/{release.firmware_id}/{release.version}.json"
+    assert json.loads(writes[0][2])["firmware"]["sha256"] == release.sha256
     hub.calls.clear()
     hub.catalog = CatalogDocument(
         commit="a" * 40,
@@ -436,7 +436,8 @@ def test_direct_publish_preserves_custom_build_layout(
             provider, hf_factory=lambda _: api, client=client
         ).publish(selected, AccessToken("test-token"))
     assert release.inference_model == "face-detection-v2"
-    assert release.icon_data_url == icon
+    assert release.icon_path == "versions/0.3.3/icon.png"
+    assert release.icon_data_url == ""
     assert release.description == "Firmware for the demo unit"
     assert release.sha256 == expected["sha256"]
     assert release.firmware_id == "local.desktop_pet"

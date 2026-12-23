@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from .hub_http import JsonTransport, UrllibJsonTransport
 from .ports import (
-    CatalogDocument, HubFileNotFound, HubInvalidResponse, HubNetworkError, HubRateLimitError,
+    CatalogDirectoryDocument, CatalogDocument, HubFileNotFound, HubInvalidResponse, HubNetworkError, HubRateLimitError,
 )
 
 CATALOG_REPO_ID = "orulink-sz/watcherobot-app-store"
@@ -58,6 +58,35 @@ class GiteePublicRepository:
         return CatalogDocument(
             content=self._read_verified_file(repo_id, commit, path), commit=commit,
         )
+
+    def read_public_catalog_directory(
+        self, *, repo_id: str = CATALOG_REPO_ID, prefix: str = "apps/",
+    ) -> CatalogDirectoryDocument:
+        normalized_prefix = prefix.strip("/") + "/"
+        _validate_reference(repo_id, "0" * 40, f"{normalized_prefix}entry.json")
+        branch = self._get(f"{repo_id}/branches/master")
+        revision = branch.get("commit")
+        commit = revision.get("sha") if isinstance(revision, dict) else None
+        _validate_reference(repo_id, commit, f"{normalized_prefix}entry.json")
+        assert isinstance(commit, str)
+        tree_payload = self._get(f"{repo_id}/git/trees/{commit}?recursive=1")
+        tree_items = tree_payload.get("tree")
+        if tree_payload.get("truncated") is True or not isinstance(tree_items, list):
+            raise HubInvalidResponse("Gitee returned an invalid catalog directory tree")
+        entries: list[tuple[str, bytes]] = []
+        for item in tree_items:
+            if not isinstance(item, dict) or item.get("type") != "blob":
+                continue
+            rel_path = item.get("path")
+            if (
+                not isinstance(rel_path, str)
+                or not rel_path.startswith(normalized_prefix)
+                or not rel_path.endswith(".json")
+            ):
+                continue
+            entries.append((rel_path, self._read_verified_file(repo_id, commit, rel_path)))
+        entries.sort(key=lambda pair: pair[0])
+        return CatalogDirectoryDocument(commit=commit, files=tuple(entries))
 
     def read_file(self, *, repo_id: str, commit: str, path: str) -> bytes:
         _validate_reference(repo_id, commit, path)

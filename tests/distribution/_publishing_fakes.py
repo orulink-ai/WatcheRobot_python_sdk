@@ -10,6 +10,7 @@ from PIL import Image
 from watcherobot.distribution.events import ProgressEvent
 from watcherobot.distribution.ports import (
     AccessToken,
+    CatalogDirectoryDocument,
     CatalogDocument,
     CatalogPullRequest,
     HubCatalogConflict,
@@ -188,6 +189,59 @@ class FakePublishHub:
         if self.failure == "catalog":
             raise HubNetworkError("catalog unavailable")
         return self.catalog
+
+    def read_catalog_directory(
+        self,
+        token: AccessToken,
+        *,
+        repo_id: str,
+        prefix: str,
+    ) -> CatalogDirectoryDocument:
+        self.calls.append(("read_catalog_directory", (repo_id, prefix)))
+        if self.failure == "catalog":
+            raise HubNetworkError("catalog unavailable")
+        raw = self.catalog.content
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return CatalogDirectoryDocument(
+                commit=self.catalog.commit,
+                files=((f"{prefix.strip('/')}/invalid.json", raw),),
+            )
+        if isinstance(parsed, dict) and isinstance(parsed.get("firmwares"), list):
+            fw_entries: list[tuple[str, bytes]] = []
+            for idx, item in enumerate(parsed["firmwares"]):
+                if isinstance(item, dict) and isinstance(item.get("firmware_id"), str) and isinstance(item.get("version"), str):
+                    from watcherobot.firmware.catalog import firmware_catalog_entry_path
+
+                    rel = firmware_catalog_entry_path(item["firmware_id"], item["version"])
+                else:
+                    rel = f"{prefix.strip('/')}/entry-{idx}.json"
+                fw_entries.append(
+                    (
+                        rel,
+                        (json.dumps({"schema_version": 2, "firmware": item}, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+                    )
+                )
+            return CatalogDirectoryDocument(commit=self.catalog.commit, files=tuple(fw_entries))
+        if not isinstance(parsed, list):
+            return CatalogDirectoryDocument(
+                commit=self.catalog.commit,
+                files=((f"{prefix.strip('/')}/invalid.json", raw),),
+            )
+        entries: list[tuple[str, bytes]] = []
+        for idx, item in enumerate(parsed):
+            if isinstance(item, dict) and isinstance(item.get("repo_id"), str) and "/WatcherRobot-" in item["repo_id"]:
+                stem = item["repo_id"].split("/WatcherRobot-", 1)[1]
+            else:
+                stem = f"entry-{idx}"
+            entries.append(
+                (
+                    f"{prefix.strip('/')}/{stem}.json",
+                    (json.dumps(item, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+                )
+            )
+        return CatalogDirectoryDocument(commit=self.catalog.commit, files=tuple(entries))
 
     def list_open_catalog_pull_requests(
         self,

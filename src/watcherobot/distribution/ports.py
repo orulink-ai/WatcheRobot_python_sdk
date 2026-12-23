@@ -124,6 +124,17 @@ class CatalogDocument:
 
 
 @dataclass(frozen=True)
+class CatalogDirectoryDocument:
+    """Directory of immutable JSON catalog entries at one exact revision."""
+
+    commit: str
+    files: tuple[tuple[str, bytes], ...] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _validate_full_commit(self.commit)
+
+
+@dataclass(frozen=True)
 class CatalogPullRequest:
     """Non-sensitive metadata for one catalog pull request."""
 
@@ -214,6 +225,14 @@ class PublishHubClient(Protocol):
         path: str,
     ) -> CatalogDocument: ...
 
+    def read_catalog_directory(
+        self,
+        token: AccessToken,
+        *,
+        repo_id: str,
+        prefix: str,
+    ) -> CatalogDirectoryDocument: ...
+
     def list_open_catalog_pull_requests(
         self,
         token: AccessToken,
@@ -244,6 +263,13 @@ class MarketplaceHubClient(Protocol):
         repo_id: str,
         path: str,
     ) -> CatalogDocument: ...
+
+    def read_public_catalog_directory(
+        self,
+        *,
+        repo_id: str,
+        prefix: str,
+    ) -> CatalogDirectoryDocument: ...
 
     def read_repository_file(
         self,

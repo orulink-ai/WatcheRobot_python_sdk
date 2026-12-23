@@ -58,6 +58,39 @@ class FakeMarketplaceHub:
             raise HubNetworkError("network unavailable")
         return self.catalog
 
+    def read_public_catalog_directory(self, *, repo_id: str, prefix: str):
+        from watcherobot.distribution.ports import CatalogDirectoryDocument
+
+        self.calls.append(("catalog", (repo_id, prefix)))
+        if self.failure == "catalog":
+            raise HubNetworkError("network unavailable")
+        raw = self.catalog.content
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return CatalogDirectoryDocument(
+                commit=self.catalog.commit,
+                files=((f"{prefix.strip('/')}/invalid.json", raw),),
+            )
+        if not isinstance(parsed, list):
+            return CatalogDirectoryDocument(
+                commit=self.catalog.commit,
+                files=((f"{prefix.strip('/')}/invalid.json", raw),),
+            )
+        entries: list[tuple[str, bytes]] = []
+        for idx, item in enumerate(parsed):
+            if isinstance(item, dict) and isinstance(item.get("repo_id"), str) and "/WatcherRobot-" in item["repo_id"]:
+                stem = item["repo_id"].split("/WatcherRobot-", 1)[1]
+            else:
+                stem = f"entry-{idx}"
+            entries.append(
+                (
+                    f"{prefix.strip('/')}/{stem}.json",
+                    json.dumps(item).encode("utf-8"),
+                )
+            )
+        return CatalogDirectoryDocument(commit=self.catalog.commit, files=tuple(entries))
+
     def read_repository_file(
         self,
         *,
@@ -104,7 +137,7 @@ def test_empty_official_catalog_needs_no_login_or_space_reads() -> None:
     assert hub.calls == [
         (
             "catalog",
-            ("Orulink/watcherobot-app-store", "app-list.json"),
+            ("Orulink/watcherobot-app-store", "apps/"),
         )
     ]
     assert [event.stage for event in events.events] == ["fetching_catalog"]
@@ -295,7 +328,7 @@ def test_public_hub_failure_has_stable_remote_error(failure: str) -> None:
 def test_catalog_rate_limit_keeps_a_distinct_error_code():
     from watcherobot.distribution.ports import HubRateLimitError
     class LimitedHub:
-        def read_public_catalog(self, **kwargs):
+        def read_public_catalog_directory(self, **kwargs):
             raise HubRateLimitError('private transport detail')
     with pytest.raises(MarketplaceError) as captured:
         load_official_marketplace(provider='gitee', hub=LimitedHub())
@@ -306,7 +339,7 @@ def test_catalog_rate_limit_keeps_a_distinct_error_code():
 def test_marketplace_preserves_http_status_without_remote_body():
     from watcherobot.distribution.ports import HubRateLimitError
     class LimitedHub:
-        def read_public_catalog(self, **kwargs):
+        def read_public_catalog_directory(self, **kwargs):
             raise HubRateLimitError('private remote body', http_status=403)
     with pytest.raises(MarketplaceError) as caught:
         load_official_marketplace(provider='gitee', hub=LimitedHub())

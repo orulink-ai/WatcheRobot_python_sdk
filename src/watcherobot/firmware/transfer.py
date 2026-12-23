@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 from filelock import FileLock
 
-from .catalog import FirmwareRelease, parse_catalog
+from .catalog import FirmwareRelease, parse_catalog_entry
 from .contract import FirmwareError, version_key
 from .package import FirmwarePackage, inspect_package
 
@@ -25,10 +25,13 @@ Progress = Callable[..., None]
 def release_record(release: FirmwareRelease) -> dict[str, object]:
     value = asdict(release)
     value.pop("provider")
+    # Inline image data URLs are never persisted in catalog entries; use icon_path / cover_path.
+    value.pop("icon_data_url", None)
+    value.pop("cover_data_url", None)
     for field in (
         "inference_model",
-        "icon_data_url",
-        "cover_data_url",
+        "icon_path",
+        "cover_path",
         "name",
         "description",
         "author",
@@ -46,13 +49,22 @@ def release_record(release: FirmwareRelease) -> dict[str, object]:
     return value
 
 
-def validate_release(release: FirmwareRelease) -> FirmwareRelease:
-    return parse_catalog(
+def encode_catalog_entry(release: FirmwareRelease) -> bytes:
+    return (
         json.dumps(
-            {"schema_version": 1, "firmwares": [release_record(release)]}
-        ).encode(),
+            {"schema_version": 2, "firmware": release_record(release)},
+            ensure_ascii=True,
+            indent=2,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+
+def validate_release(release: FirmwareRelease) -> FirmwareRelease:
+    return parse_catalog_entry(
+        encode_catalog_entry(release),
         provider=release.provider,
-    )[0]
+    )
 
 
 def verify_identity(package: FirmwarePackage, release: FirmwareRelease) -> None:

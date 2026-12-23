@@ -41,7 +41,9 @@ def test_firmware_cover_rejects_invalid_and_oversized_payloads() -> None:
         firmware_cover(oversized)
 
 
-def test_parse_catalog_supports_cover_data_url_and_remains_backward_compatible() -> None:
+def test_parse_catalog_directory_supports_external_cover_path_and_rejects_inline_data_url() -> None:
+    from watcherobot.firmware.catalog import parse_catalog_directory
+
     base_entry = {
         "firmware_id": "watcher-snake",
         "version": "0.2.0",
@@ -53,30 +55,53 @@ def test_parse_catalog_supports_cover_data_url_and_remains_backward_compatible()
         "asset_id": 1,
         "download_url": "https://gitee.com/orulink/WatcherRobot-Firmware-watcher-snake/releases/download/v0.2.0/firmware.zip",
     }
-    doc = json.dumps(
-        {
-            "schema_version": 1,
-            "firmwares": [
-                base_entry,
+    files = (
+        (
+            "firmwares/watcher-snake/0.2.0.json",
+            json.dumps({"schema_version": 2, "firmware": base_entry}).encode("utf-8"),
+        ),
+        (
+            "firmwares/watcher-dino/0.2.0.json",
+            json.dumps(
                 {
-                    **base_entry,
-                    "firmware_id": "watcher-dino",
-                    "repo_id": "orulink/WatcherRobot-Firmware-watcher-dino",
-                    "download_url": "https://gitee.com/orulink/WatcherRobot-Firmware-watcher-dino/releases/download/v0.2.0/firmware.zip",
-                    "cover_data_url": VALID_COVER_DATA_URL,
-                },
-            ],
-        }
-    ).encode("utf-8")
-    releases = parse_catalog(doc, provider="gitee")
-    assert len(releases) == 2
-    assert releases[0].cover_data_url == ""
-    assert releases[1].cover_data_url == VALID_COVER_DATA_URL
+                    "schema_version": 2,
+                    "firmware": {
+                        **base_entry,
+                        "firmware_id": "watcher-dino",
+                        "repo_id": "orulink/WatcherRobot-Firmware-watcher-dino",
+                        "download_url": "https://gitee.com/orulink/WatcherRobot-Firmware-watcher-dino/releases/download/v0.2.0/firmware.zip",
+                        "cover_path": "versions/0.2.0/cover.webp",
+                    },
+                }
+            ).encode("utf-8"),
+        ),
+    )
+    releases = parse_catalog_directory(files, provider="gitee")
+    by_id = {r.firmware_id: r for r in releases}
+    assert by_id["watcher-snake"].cover_path == ""
+    assert by_id["watcher-dino"].cover_path == "versions/0.2.0/cover.webp"
 
-    rec_without = release_record(releases[0])
+    rec_without = release_record(by_id["watcher-snake"])
+    assert "cover_path" not in rec_without
     assert "cover_data_url" not in rec_without
-    rec_with = release_record(releases[1])
-    assert rec_with["cover_data_url"] == VALID_COVER_DATA_URL
+    rec_with = release_record(by_id["watcher-dino"])
+    assert rec_with["cover_path"] == "versions/0.2.0/cover.webp"
+    assert "cover_data_url" not in rec_with
+
+    # Inline base64 cover_data_url is rejected in directory catalog entries
+    inline_files = (
+        (
+            "firmwares/watcher-snake/0.2.0.json",
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "firmware": {**base_entry, "cover_data_url": VALID_COVER_DATA_URL},
+                }
+            ).encode("utf-8"),
+        ),
+    )
+    with pytest.raises(FirmwareError):
+        parse_catalog_directory(inline_files, provider="gitee")
 
 
 def test_firmware_catalog_operation_deduplicates_default_visual_templates(tmp_path, monkeypatch) -> None:

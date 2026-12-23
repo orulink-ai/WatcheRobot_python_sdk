@@ -22,6 +22,7 @@ from watcherobot.distribution.marketplace_icons import (
 )
 from watcherobot.distribution.ports import (
     AccessToken,
+    CatalogDirectoryDocument,
     CatalogDocument,
     HubFileNotFound,
     HubInvalidResponse,
@@ -480,10 +481,15 @@ def test_marketplace_fetches_only_first_image_as_cover_data_url(provider: str) -
         def __init__(self) -> None:
             self.calls: list[tuple[str, object]] = []
 
-        def read_public_catalog(self, *, repo_id: str, path: str) -> CatalogDocument:
-            return CatalogDocument(
-                content=json.dumps([{"repo_id": "alice/WatcherRobot-com.example.first", "commit": SPACE_COMMIT}]).encode(),
+        def read_public_catalog_directory(self, *, repo_id: str, prefix: str) -> CatalogDirectoryDocument:
+            return CatalogDirectoryDocument(
                 commit=CATALOG_COMMIT,
+                files=(
+                    (
+                        "apps/com.example.first.json",
+                        json.dumps({"repo_id": "alice/WatcherRobot-com.example.first", "commit": SPACE_COMMIT}).encode(),
+                    ),
+                ),
             )
 
         def read_repository_file(self, *, repo_id: str, commit: str, path: str) -> bytes:
@@ -541,15 +547,19 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
     ).encode()
 
     class Hub:
-        def read_public_catalog(self, *, repo_id: str, path: str) -> CatalogDocument:
-            return CatalogDocument(
-                content=json.dumps(
-                    [
-                        {"repo_id": "alice/WatcherRobot-com.example.one", "commit": "a" * 40},
-                        {"repo_id": "bob/WatcherRobot-com.example.two", "commit": "b" * 40},
-                    ]
-                ).encode(),
+        def read_public_catalog_directory(self, *, repo_id: str, prefix: str) -> CatalogDirectoryDocument:
+            return CatalogDirectoryDocument(
                 commit=CATALOG_COMMIT,
+                files=(
+                    (
+                        "apps/com.example.one.json",
+                        json.dumps({"repo_id": "alice/WatcherRobot-com.example.one", "commit": "a" * 40}).encode(),
+                    ),
+                    (
+                        "apps/com.example.two.json",
+                        json.dumps({"repo_id": "bob/WatcherRobot-com.example.two", "commit": "b" * 40}).encode(),
+                    ),
+                ),
             )
 
         def read_repository_file(self, *, repo_id: str, commit: str, path: str) -> bytes:
