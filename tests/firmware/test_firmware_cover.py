@@ -77,3 +77,62 @@ def test_parse_catalog_supports_cover_data_url_and_remains_backward_compatible()
     assert "cover_data_url" not in rec_without
     rec_with = release_record(releases[1])
     assert rec_with["cover_data_url"] == VALID_COVER_DATA_URL
+
+
+def test_firmware_catalog_operation_deduplicates_default_visual_templates(tmp_path, monkeypatch) -> None:
+    from watcherobot.distribution.visual_templates import (
+        default_firmware_cover_data_url,
+        default_firmware_icon_data_url,
+    )
+    from watcherobot.firmware import operations
+
+    snake = FirmwareRelease(
+        provider="gitee",
+        firmware_id="watcher-snake",
+        version="0.2.0",
+        repo_id="orulink/WatcherRobot-Firmware-watcher-snake",
+        commit="a" * 40,
+        size=1024,
+        sha256="b" * 64,
+        withdrawn=False,
+        name="Snake Game",
+    )
+    dino = FirmwareRelease(
+        provider="gitee",
+        firmware_id="watcher-dino",
+        version="0.2.0",
+        repo_id="orulink/WatcherRobot-Firmware-watcher-dino",
+        commit="c" * 40,
+        size=1024,
+        sha256="d" * 64,
+        withdrawn=False,
+        name="Dino Runner",
+        cover_data_url=VALID_COVER_DATA_URL,
+    )
+
+    class FakeBackend:
+        def catalog(self):
+            return "f" * 40, (snake, dino)
+
+    monkeypatch.setattr(operations, "FirmwarePlatform", lambda _provider: FakeBackend())
+    result = operations.execute(
+        "marketplace",
+        {},
+        provider="gitee",
+        cache_root=tmp_path / "cache",
+        store_root=tmp_path,
+        progress=lambda **_kw: None,
+    )
+    firmwares = result["firmwares"]
+    assert len(firmwares) == 2
+    assert firmwares[0]["visual_template_category"] == "games"
+    assert firmwares[0]["icon_data_url"] == ""
+    assert firmwares[0]["cover_data_url"] == ""
+    assert firmwares[1]["visual_template_category"] == "games"
+    assert firmwares[1]["cover_data_url"] == VALID_COVER_DATA_URL
+    assert result["visual_templates"] == {
+        "games": {
+            "firmware_icon_data_url": default_firmware_icon_data_url("games"),
+            "firmware_cover_data_url": default_firmware_cover_data_url("games"),
+        }
+    }

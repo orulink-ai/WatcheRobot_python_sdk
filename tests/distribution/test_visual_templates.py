@@ -99,3 +99,63 @@ def test_dynamic_extensibility_without_python_code_changes(tmp_path: Path) -> No
     items = list_visual_templates(templates_dir=tmp_path)
     assert len(items) == 1 and items[0]["category"] == "robotics"
     assert items[0]["label_zh"] == "机器人控制"
+
+
+def test_list_visual_templates_falls_back_to_default_assets_for_partial_category(tmp_path: Path) -> None:
+    src_registry = load_template_registry()
+    general_dir = tmp_path / "general"
+    partial_dir = tmp_path / "partial"
+    general_dir.mkdir()
+    partial_dir.mkdir()
+    general_src = src_registry.root_dir / "general"
+    ai_src = src_registry.root_dir / "ai"
+    for name in ("app_cover.webp", "app_icon.webp", "firmware_icon.webp", "firmware_cover.webp"):
+        shutil.copy(general_src / name, general_dir / name)
+    shutil.copy(ai_src / "app_cover.webp", partial_dir / "app_cover.webp")
+
+    (tmp_path / "templates.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "default_category": "general",
+                "categories": [
+                    {
+                        "id": "partial",
+                        "labels": {"zh-CN": "部分资源", "en": "Partial"},
+                        "description_zh": "仅声明 app_cover，其余应回退默认分类",
+                        "keywords": ["partial"],
+                        "assets": {"app_cover": "partial/app_cover.webp"},
+                    },
+                    {
+                        "id": "general",
+                        "labels": {"zh-CN": "通用默认", "en": "General"},
+                        "description_zh": "默认兜底",
+                        "keywords": [],
+                        "assets": {
+                            "app_cover": "general/app_cover.webp",
+                            "app_icon": "general/app_icon.webp",
+                            "firmware_icon": "general/firmware_icon.webp",
+                            "firmware_cover": "general/firmware_cover.webp",
+                        },
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    items = list_visual_templates(templates_dir=tmp_path)
+    by_cat = {item["category"]: item for item in items}
+    assert by_cat["partial"]["app_cover_data_url"] != by_cat["general"]["app_cover_data_url"]
+    assert by_cat["partial"]["app_icon_data_url"] == by_cat["general"]["app_icon_data_url"]
+    assert by_cat["partial"]["firmware_icon_data_url"] == by_cat["general"]["firmware_icon_data_url"]
+    assert by_cat["partial"]["firmware_cover_data_url"] == by_cat["general"]["firmware_cover_data_url"]
+
+
+def test_resolve_category_uses_weighted_scoring_so_ai_does_not_hijack_other_categories() -> None:
+    # Voice-enabled non-AI apps should match their primary domain rather than being hijacked by AI
+    assert resolve_category(None, "local.calendar_reminder", "语音日程提醒助手", "支持飞书会议和待办日程提醒") == "productivity"
+    assert resolve_category(None, "local.english_coach", "英语口语语音学习", "每天跟读背单词练习口语") == "wellness"
+    assert resolve_category(None, "local.voice_speaker", "语音控制音乐音箱", "支持歌词显示和音乐播放") == "media"
+    # Genuine AI apps still resolve to ai
+    assert resolve_category(None, "local.codex_bridge", "Codex AI 智能体", "通过 MCP 桥接进行对话") == "ai"
+    assert resolve_category(None, "local.gpt_chat", "LLM Chat", "A GPT powered assistant") == "ai"

@@ -11,9 +11,9 @@
       },
       "description_zh": "Codex 对话、MCP 桥接、语音智能体",
       "keywords": [
-        "ai", "codex", "mcp", "agent", "assistant", "voice", "llm", "gpt", "chat", "joyinside", "copilot",
-        "对话", "智能体", "助手", "桥接", "语音",
-        "アシスタント", "チャット", "音声", "エージェント"
+        "ai", "codex", "mcp", "agent", "llm", "gpt", "chat", "joyinside", "copilot",
+        "对话", "智能体", "桥接",
+        "チャット", "エージェント"
       ],
       "assets": {
         "app_cover": "ai/app_cover.webp",
@@ -133,7 +133,7 @@
       "keywords": [
         "wellness", "fitness", "health", "focus", "breath", "breathe", "meditation", "study", "learn", "english", "vocab", "language", "workout", "posture",
         "健康", "运动", "专注", "学习", "单词", "英语", "口语", "呼吸", "久坐",
-        "健康", "運動", "学習", "勉強", "英語", "集中", "フィットネス"
+        "運動", "学習", "勉強", "英語", "集中", "フィットネス"
       ],
       "assets": {
         "app_cover": "wellness/app_cover.webp",

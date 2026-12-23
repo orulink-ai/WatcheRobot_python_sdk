@@ -1,5 +1,7 @@
 # 设备 JoyInside STT / TTS
 
+> **当前状态（暂禁）**：为解除桌面联机 Application 与机身 AI 对话账号配网状态的耦合，当前 SDK 版本已临时禁用 `robot.speech.open()`（调用将直接抛出 `WatcheRobotError`），请优先使用 Application 自有 ASR/LLM/TTS 凭据。以下为协议与历史接口参考。
+
 通过 Daemon 管理的 Application 复用设备 NVS 中的 JoyInside 配置。电脑不需要持有 AK/SK，固件也不会返回这些凭据。
 
 ```python

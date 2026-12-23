@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from packaging.specifiers import SpecifierSet
 
 from watcherobot import __version__
@@ -29,6 +29,7 @@ from .ports import HubError, HubInvalidResponse, HubRateLimitError, MarketplaceH
 from .visual_templates import (
     default_app_cover_data_url,
     default_app_icon_data_url,
+    resolve_category,
 )
 
 
@@ -69,6 +70,7 @@ class MarketplaceApplication:
     icon_data_url: str | None = None
     images: tuple[str, ...] = ()
     cover_data_url: str | None = None
+    visual_template_category: str | None = None
     requires_firmware: dict[str, object] | None = None
 
     @classmethod
@@ -128,6 +130,8 @@ class MarketplaceApplication:
             result["icon_data_url"] = self.icon_data_url
         if self.cover_data_url is not None:
             result["cover_data_url"] = self.cover_data_url
+        if self.visual_template_category is not None:
+            result["visual_template_category"] = self.visual_template_category
         return result
 
 
@@ -137,12 +141,19 @@ class OfficialMarketplace:
 
     catalog_commit: str
     applications: tuple[MarketplaceApplication, ...]
+    visual_templates: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "catalog_commit": self.catalog_commit,
             "applications": [app.to_dict() for app in self.applications],
         }
+        if self.visual_templates:
+            result["visual_templates"] = {
+                category: dict(assets)
+                for category, assets in self.visual_templates.items()
+            }
+        return result
 
 
 class _NullEvents:
@@ -189,6 +200,7 @@ def load_official_marketplace(
 
     installed_version = watcherobot_version or __version__
     applications: list[MarketplaceApplication] = []
+    visual_templates: dict[str, dict[str, str]] = {}
     seen_app_ids: set[str] = set()
     icon_budget = MAX_CATALOG_ICON_BYTES
     cover_budget = MAX_CATALOG_COVER_BYTES
@@ -268,25 +280,22 @@ def load_official_marketplace(
             if cover is not None and len(cover) <= cover_budget:
                 application = replace(application, cover_data_url=cover)
                 cover_budget -= len(cover)
-        if application.icon_data_url is None:
-            application = replace(
-                application,
-                icon_data_url=default_app_icon_data_url(
-                    None, metadata.app_id, metadata.name, metadata.description,
-                ),
+        if application.icon_data_url is None or application.cover_data_url is None:
+            category = resolve_category(
+                None, metadata.app_id, metadata.name, metadata.description,
             )
-        if application.cover_data_url is None:
-            application = replace(
-                application,
-                cover_data_url=default_app_cover_data_url(
-                    None, metadata.app_id, metadata.name, metadata.description,
-                ),
-            )
+            application = replace(application, visual_template_category=category)
+            bucket = visual_templates.setdefault(category, {})
+            if application.icon_data_url is None:
+                bucket.setdefault("app_icon_data_url", default_app_icon_data_url(category))
+            if application.cover_data_url is None:
+                bucket.setdefault("app_cover_data_url", default_app_cover_data_url(category))
         applications.append(application)
 
     return OfficialMarketplace(
         catalog_commit=document.commit,
         applications=tuple(applications),
+        visual_templates=visual_templates,
     )
 
 

@@ -181,15 +181,16 @@ def test_official_catalog_reads_each_manifest_at_its_fixed_commit() -> None:
         "description": "First description",
         "author": "Developer",
         "icon": "",
-        "icon_data_url": default_app_icon_data_url(
-            None, "com.example.first", "First", "First description"
-        ),
         "images": [],
-        "cover_data_url": default_app_cover_data_url(
-            None, "com.example.first", "First", "First description"
-        ),
+        "visual_template_category": "general",
         "compatible": True,
         "host_compatible": platform.system() in {"Windows", "Darwin"},
+    }
+    assert result.to_dict()["visual_templates"] == {
+        "general": {
+            "app_icon_data_url": default_app_icon_data_url("general"),
+            "app_cover_data_url": default_app_cover_data_url("general"),
+        }
     }
     assert hub.calls[1:] == [
         ("file", (FIRST_SPACE, FIRST_COMMIT, "app.json")),

@@ -134,19 +134,48 @@ def resolve_category(
     *hints: str | None,
     templates_dir: Path | None = None,
 ) -> str:
-    """Resolve an explicit category key/label or infer from multilingual metadata via templates.json."""
+    """Resolve an explicit category key/label or infer from multilingual metadata via templates.json.
+
+    Hints are scored by position so identity/name fields (first two non-empty hints)
+    carry higher weight than longer descriptions, selecting the highest-scoring
+    category (with templates.json order as a deterministic tie-breaker).
+    """
     registry = load_template_registry(templates_dir)
     explicit = normalize_category(category, templates_dir=templates_dir)
     if explicit is not None:
         return explicit
-    haystack = " ".join(
-        part.strip().casefold() for part in hints if isinstance(part, str) and part.strip()
-    )
-    if haystack:
-        for entry in registry.categories:
-            if entry.keywords and any(_keyword_matches(word.casefold(), haystack) for word in entry.keywords):
-                return entry.category
-    return registry.default_category
+
+    primary_parts = [
+        part.strip().casefold()
+        for part in hints[:2]
+        if isinstance(part, str) and part.strip()
+    ]
+    secondary_parts = [
+        part.strip().casefold()
+        for part in hints[2:]
+        if isinstance(part, str) and part.strip()
+    ]
+    primary_text = " ".join(primary_parts)
+    secondary_text = " ".join(secondary_parts)
+    if not primary_text and not secondary_text:
+        return registry.default_category
+
+    best_category: str | None = None
+    best_score = 0
+    for entry in registry.categories:
+        if not entry.keywords:
+            continue
+        score = 0
+        for word in entry.keywords:
+            folded = word.casefold()
+            if primary_text and _keyword_matches(folded, primary_text):
+                score += 3
+            elif secondary_text and _keyword_matches(folded, secondary_text):
+                score += 1
+        if score > best_score:
+            best_score = score
+            best_category = entry.category
+    return best_category or registry.default_category
 
 
 def _resolve_slot(
@@ -200,6 +229,7 @@ def list_visual_templates(
 ) -> list[dict[str, Any]]:
     """Return all configured SDK category templates from templates.json."""
     registry = load_template_registry(templates_dir)
+    default_assets = registry.by_id[registry.default_category].assets
     result: list[dict[str, Any]] = []
     for entry in registry.categories:
         result.append(
@@ -210,16 +240,20 @@ def list_visual_templates(
                 "label_en": entry.labels.get("en", entry.category),
                 "description_zh": entry.description_zh,
                 "app_icon_data_url": _load_asset_data_url(
-                    registry.root_dir, entry.assets["app_icon"]
+                    registry.root_dir,
+                    entry.assets.get("app_icon") or default_assets["app_icon"],
                 ),
                 "app_cover_data_url": _load_asset_data_url(
-                    registry.root_dir, entry.assets["app_cover"]
+                    registry.root_dir,
+                    entry.assets.get("app_cover") or default_assets["app_cover"],
                 ),
                 "firmware_icon_data_url": _load_asset_data_url(
-                    registry.root_dir, entry.assets["firmware_icon"]
+                    registry.root_dir,
+                    entry.assets.get("firmware_icon") or default_assets["firmware_icon"],
                 ),
                 "firmware_cover_data_url": _load_asset_data_url(
-                    registry.root_dir, entry.assets["firmware_cover"]
+                    registry.root_dir,
+                    entry.assets.get("firmware_cover") or default_assets["firmware_cover"],
                 ),
             }
         )
