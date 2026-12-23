@@ -562,7 +562,7 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
                 return cover
             raise HubFileNotFound(path)
 
-    # The local template does not require a remote cover request or consume icon budget.
+    # The local template is deduplicated in visual_templates without remote cover requests or icon budget usage.
     expected_icon = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
     fallback = default_app_cover_data_url("general")
     monkeypatch.setattr(mp_module, "MAX_CATALOG_COVER_BYTES", 10)
@@ -571,17 +571,22 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
     assert len(res_tiny.applications) == 2
     for app in res_tiny.applications:
         assert app.icon_data_url == expected_icon
-        assert app.cover_data_url == fallback
+        assert app.cover_data_url is None
+        assert app.visual_template_category == "general"
+    assert res_tiny.visual_templates == {"general": {"app_cover_data_url": fallback}}
 
-    # With normal budget, only the missing image needs the local template.
+    # With normal budget, app 1 keeps its user-uploaded cover and app 2 references the deduplicated template.
     monkeypatch.setattr(mp_module, "MAX_CATALOG_COVER_BYTES", MAX_CATALOG_COVER_BYTES)
     res = load_official_marketplace(provider="huggingface", hub=Hub(), watcherobot_version="1.5.0")
     assert requested_covers == ["cover.png", "missing.png"]
     thumbnail = cover_data_url(cover)
     assert thumbnail is not None and thumbnail != fallback
     assert res.applications[0].cover_data_url == thumbnail
-    assert res.applications[1].cover_data_url == fallback
-    assert res.to_dict()["applications"][1]["cover_data_url"] == fallback
+    assert res.applications[0].visual_template_category is None
+    assert res.applications[1].cover_data_url is None
+    assert res.applications[1].visual_template_category == "general"
+    assert "cover_data_url" not in res.to_dict()["applications"][1]
+    assert res.to_dict()["visual_templates"] == {"general": {"app_cover_data_url": fallback}}
 
 
 def test_gitee_git_reads_image_above_one_mib_and_keeps_metadata_at_one_mib(tmp_path: Path) -> None:

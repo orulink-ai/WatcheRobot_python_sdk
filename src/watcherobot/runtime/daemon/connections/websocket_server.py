@@ -211,7 +211,14 @@ class ExternalWebSocketServer:
             # A silent peer cannot complete a graceful close. Release the device
             # through the normal connection handler without another close timeout.
             self._record_connection_event("Device WebSocket ping timeout")
-            websocket.transport.abort()
+            transport = getattr(websocket, "transport", None)
+            if transport is not None:
+                transport.abort()
+        except OSError as exc:
+            self._record_connection_event(f"Device WebSocket ping failed ({exc})")
+            transport = getattr(websocket, "transport", None)
+            if transport is not None:
+                transport.abort()
         except ConnectionClosed:
             pass
 

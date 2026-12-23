@@ -691,7 +691,6 @@ class DaemonRuntime:
         hello: HardwareHello,
         peer_ip: str,
     ) -> None:
-        self._device_firmware_mode = None
         account_request = (
             self.device_pairing.current_request
             if self.device_pairing.account_device_id is not None
@@ -702,6 +701,7 @@ class DaemonRuntime:
             peer_ip=peer_ip,
             now=self._clock(),
         )
+        self._device_firmware_mode = None
         self.logs.record(
             "Device connected "
             f"(peer_ip={peer_ip}, request_id={hello.pair_request_id})"
@@ -891,11 +891,11 @@ class DaemonRuntime:
         message: DeviceSessionEnd,
         _peer_ip: str,
     ) -> None:
-        self._device_firmware_mode = None
         account_session = self.device_pairing.account_device_id is not None
         self.device_pairing.end_device_session(
             pair_request_id=message.pair_request_id,
         )
+        self._device_firmware_mode = None
         if not account_session:
             self._next_reunite_scan_at = 0.0
         self.logs.record(
@@ -908,11 +908,16 @@ class DaemonRuntime:
         self,
         snapshot: Mapping[str, object],
     ) -> None:
+        payload = dict(snapshot)
+        if "firmware_mode" not in payload:
+            payload["firmware_mode"] = (
+                self._device_firmware_mode if payload.get("online") else None
+            )
         with suppress(ConnectionClosed):
             await self.connection_registry.send_to_role(
                 ExternalClientRole.DESKTOP,
                 json.dumps(
-                    build_device_state_event(snapshot),
+                    build_device_state_event(payload),
                     separators=(",", ":"),
                 ),
             )

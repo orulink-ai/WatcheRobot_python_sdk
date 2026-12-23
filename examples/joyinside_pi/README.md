@@ -1,5 +1,7 @@
 # JoyInside 本地 Pi 语音 Application
 
+> **注意**：当前 SDK 版本已临时禁用 `robot.speech.open()` 直接复用机身内置 JoyInside 语音能力；如需在当前版本运行本示例，请在页面“语音识别与播报”中选择**豆包（Application 识别与播报）**路径（详见下文“备用语音：Application 豆包”）。
+
 源码交接与 Windows/macOS 启动步骤见 [从源码运行](SOURCE_RUN.zh-CN.md)。
 
 机器人负责麦克风和扬声器，电脑 Application 把识别文字交给本地 Pi。页面可选择机器人 JoyInside 语音，或由 Application 调用豆包 ASR/TTS。Daemon 仅转发业务帧；Pi 的模型和手机 MCP 配置不随语音后端切换。

@@ -342,3 +342,41 @@ def test_only_silent_hardware_is_disconnected(monkeypatch) -> None:
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def test_device_watchdog_aborts_on_probe_oserror_and_handles_missing_transport(monkeypatch) -> None:
+    monkeypatch.setattr(ExternalWebSocketServer, "DEVICE_PING_INTERVAL", 0.01)
+    monkeypatch.setattr(ExternalWebSocketServer, "DEVICE_PING_TIMEOUT", 0.1)
+
+    async def scenario() -> None:
+        events: list[str] = []
+        server = ExternalWebSocketServer(
+            host="127.0.0.1",
+            port=0,
+            hardware_hello_authorizer=_allow_hardware,
+            event_logger=events.append,
+        )
+
+        class FakeTransport:
+            def __init__(self) -> None:
+                self.aborted = False
+
+            def abort(self) -> None:
+                self.aborted = True
+
+        class FakeWebSocket:
+            def __init__(self, transport) -> None:
+                self.transport = transport
+
+            async def ping(self):
+                raise OSError("network unreachable")
+
+        transport = FakeTransport()
+        await server._watch_device(FakeWebSocket(transport))  # type: ignore[arg-type]
+        assert transport.aborted is True
+        assert any("ping" in event.lower() for event in events)
+
+        # Missing transport must not raise AttributeError on timeout/error
+        await server._watch_device(FakeWebSocket(None))  # type: ignore[arg-type]
+
+    asyncio.run(scenario())

@@ -21,6 +21,7 @@ from watcherobot.distribution.visual_templates import (
     default_firmware_cover_data_url,
     default_firmware_icon_data_url,
     list_visual_templates,
+    resolve_category,
 )
 
 from .catalog import (
@@ -301,25 +302,39 @@ def execute(
             else:
                 _cache_catalog(root, provider, releases)
             enriched_firmwares: list[dict[str, Any]] = []
+            visual_templates: dict[str, dict[str, str]] = {}
             for item in releases:
                 if item.withdrawn:
                     continue
                 record = asdict(item)
-                if not record.get("icon_data_url"):
-                    record["icon_data_url"] = default_firmware_icon_data_url(
+                missing_icon = not record.get("icon_data_url")
+                missing_cover = not record.get("cover_data_url")
+                if missing_icon or missing_cover:
+                    category = resolve_category(
                         None, item.firmware_id, item.name, item.description,
                     )
-                if not record.get("cover_data_url"):
-                    record["cover_data_url"] = default_firmware_cover_data_url(
-                        None, item.firmware_id, item.name, item.description,
-                    )
+                    record["visual_template_category"] = category
+                    bucket = visual_templates.setdefault(category, {})
+                    if missing_icon:
+                        bucket.setdefault(
+                            "firmware_icon_data_url",
+                            default_firmware_icon_data_url(category),
+                        )
+                    if missing_cover:
+                        bucket.setdefault(
+                            "firmware_cover_data_url",
+                            default_firmware_cover_data_url(category),
+                        )
                 enriched_firmwares.append(record)
-            return {
+            payload: dict[str, Any] = {
                 "catalog_commit": commit,
                 "firmwares": enriched_firmwares,
                 "warnings": warnings,
                 "stale": bool(warnings),
             }
+            if visual_templates:
+                payload["visual_templates"] = visual_templates
+            return payload
     if action == "visual_templates":
         return {"templates": list_visual_templates()}
     if action == "requirements":
