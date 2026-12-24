@@ -104,15 +104,23 @@ class HuggingFaceMarketplaceHubClient:
                 raise HubInvalidResponse(
                     "Hugging Face catalog snapshot returned an invalid local path"
                 )
-            root_path = Path(downloaded_root)
+            root_path = Path(downloaded_root).resolve(strict=True)
             prefix_dir = root_path / Path(*normalized_prefix.strip("/").split("/"))
             entries: list[tuple[str, bytes]] = []
-            if prefix_dir.is_dir():
+            if prefix_dir.is_dir() and prefix_dir.resolve() == prefix_dir:
                 for file_path in sorted(prefix_dir.rglob("*.json")):
-                    if not file_path.is_file() or file_path.is_symlink():
+                    if not file_path.is_file():
                         continue
+                    content_path = file_path
+                    if file_path.is_symlink():
+                        # Hub snapshots link entries to content-addressed blobs in this repo.
+                        content_path = file_path.resolve(strict=True)
+                        if (root_path.name != commit or root_path.parent.name != "snapshots"
+                                or content_path.parent != root_path.parent.parent / "blobs"
+                                or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", content_path.name)):
+                            continue
                     rel_path = file_path.relative_to(root_path).as_posix()
-                    entries.append((rel_path, _read_downloaded_file(str(file_path))))
+                    entries.append((rel_path, _read_downloaded_file(str(content_path))))
             entries.sort(key=lambda item: item[0])
         except HubInvalidResponse:
             raise
