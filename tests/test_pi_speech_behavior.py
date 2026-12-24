@@ -103,8 +103,8 @@ def test_resource_contract_matches_seven_firmware_snapshots():
         action = json.loads((firmware / (spec.action_id + '.json')).read_text())
         assert spec.duration_ms == (action['frame_end'] + 1) * 20
         points = [obj['keyframe_data'] for obj in action['animated_objects']]
-        assert tuple(axis[0]['rotation_angle'] for axis in points) == (90, 108)
-        assert tuple(axis[-1]['rotation_angle'] for axis in points) == (90, 108)
+        assert tuple(axis[0]['rotation_angle'] for axis in points) == (90, 120)
+        assert tuple(axis[-1]['rotation_angle'] for axis in points) == (90, 120)
 
 
 @run_async

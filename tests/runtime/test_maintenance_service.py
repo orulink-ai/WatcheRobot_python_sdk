@@ -574,3 +574,83 @@ def test_legacy_compositions_with_chinese_names_do_not_share_one_work_id() -> No
     assert first.work_id.startswith("work_")
     assert second.work_id.startswith("work_")
     assert first.work_id != second.work_id
+
+
+def test_ports_discovers_and_deduplicates_macos_ch342_channel_b(monkeypatch) -> None:
+    descriptors = [
+        SimpleNamespace(
+            device="/dev/cu.usbmodem56D50185803",
+            description="USB Dual_Serial",
+            hwid="USB VID:PID=1A86:55D2 SER=56D5018580 LOCATION=1-1",
+            vid=0x1A86,
+            pid=0x55D2,
+            serial_number="56D5018580",
+            location="1-1",
+            interface=None,
+        ),
+        SimpleNamespace(
+            device="/dev/cu.wchusbserial56D50185803",
+            description="USB Dual_Serial",
+            hwid="USB VID:PID=1A86:55D2 SER=56D5018580 LOCATION=1-1",
+            vid=0x1A86,
+            pid=0x55D2,
+            serial_number="56D5018580",
+            location="1-1",
+            interface=None,
+        ),
+        SimpleNamespace(
+            device="/dev/cu.wchusbserial56D50185801",
+            description="USB Dual_Serial",
+            hwid="USB VID:PID=1A86:55D2 SER=56D5018580 LOCATION=1-1",
+            vid=0x1A86,
+            pid=0x55D2,
+            serial_number="56D5018580",
+            location="1-1",
+            interface=None,
+        ),
+        SimpleNamespace(
+            device="/dev/cu.usbmodem99993",
+            description="Other USB Modem",
+            hwid="USB VID:PID=1234:5678",
+            vid=0x1234,
+            pid=0x5678,
+            serial_number="9999",
+            location="1-2",
+            interface=None,
+        ),
+    ]
+    monkeypatch.setattr(maintenance_service.list_ports, "comports", lambda: descriptors)
+    monkeypatch.setattr(maintenance_service.sys, "platform", "darwin")
+
+    ports = MaintenanceService().ports()
+    assert [entry["device"] for entry in ports] == ["/dev/cu.wchusbserial56D50185803"]
+
+
+def test_ports_keeps_windows_ch342_channel_b_detection(monkeypatch) -> None:
+    descriptors = [
+        SimpleNamespace(
+            device="COM29",
+            description="USB-Enhanced-SERIAL-B CH342 (COM29)",
+            hwid="USB VID:PID=1A86:55D2 SER=56D5018580 MI_02",
+            vid=0x1A86,
+            pid=0x55D2,
+            serial_number="56D5018580",
+            location="1-1",
+            interface=None,
+        ),
+        SimpleNamespace(
+            device="COM28",
+            description="USB-Enhanced-SERIAL-A CH342 (COM28)",
+            hwid="USB VID:PID=1A86:55D2 SER=56D5018580 MI_00",
+            vid=0x1A86,
+            pid=0x55D2,
+            serial_number="56D5018580",
+            location="1-1",
+            interface=None,
+        ),
+    ]
+    monkeypatch.setattr(maintenance_service.list_ports, "comports", lambda: descriptors)
+    monkeypatch.setattr(maintenance_service.sys, "platform", "win32")
+
+    ports = MaintenanceService().ports()
+    assert [entry["device"] for entry in ports] == ["COM29"]

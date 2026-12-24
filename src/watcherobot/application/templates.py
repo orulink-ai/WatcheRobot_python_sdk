@@ -6,10 +6,15 @@ in the generated Application or its SDK libraries, not in the initializer.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from importlib.abc import Traversable
 from importlib.resources import files
 from pathlib import Path
+import sys
 from typing import Callable
+
+if sys.version_info >= (3, 11):
+    from importlib.resources.abc import Traversable
+else:
+    from importlib.abc import Traversable
 
 
 @dataclass(frozen=True)
