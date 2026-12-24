@@ -527,3 +527,62 @@ def test_byte_callback_throttles_chunks_but_never_delays_retry_or_completion(mon
         assert updates[-1] == (0, 10000, 1)
         bar.update(10000)
         assert updates[-1] == (10000, 10000, 1)
+
+
+def test_catalog_accepts_only_same_repository_snapshot_blobs(tmp_path):
+    root = tmp_path / 'snapshots' / COMMIT
+    folder = root / 'firmwares' / 'demo'
+    folder.mkdir(parents=True)
+    blobs = tmp_path / 'blobs'
+    blobs.mkdir()
+    blob = blobs / ('b' * 40)
+    blob.write_bytes(b'{}')
+    outside = tmp_path / 'outside'
+    outside.write_bytes(b'secret')
+    try:
+        (folder / '1.json').symlink_to(blob)
+        (folder / '2.json').symlink_to(outside)
+        (root / 'apps').symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+
+    class Api(FakePublicHfApi):
+        def snapshot_download(self, **kwargs):
+            return str(root)
+
+    client, _ = _client(Api())
+    catalog = client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix='firmwares/')
+    assert catalog.files == (('firmwares/demo/1.json', b'{}'),)
+    assert not client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix='apps/').files
+
+
+@pytest.mark.parametrize("layout", ["shared", "wrong-shard", "bad-name", "missing", "wrong-root"])
+def test_catalog_cache_layout(tmp_path, layout):
+    repo = tmp_path / "datasets--demo"
+    root = repo / "snapshots" / (COMMIT if layout != "wrong-root" else "other")
+    if layout != "missing":
+        folder = root / "firmwares"
+        folder.mkdir(parents=True)
+        shard = "cd" if layout == "wrong-shard" else "cc"
+        shared = tmp_path / "blobs" / shard / ("c" * 64)
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b"{}")
+        first = repo / "blobs" / ("bad" if layout == "bad-name" else "a" * 64)
+        first.parent.mkdir()
+        try:
+            first.symlink_to(shared)
+            (folder / "1.json").symlink_to(first)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+
+    class Api(FakePublicHfApi):
+        def snapshot_download(self, **kwargs):
+            return str(root)
+
+    client, _ = _client(Api())
+    if layout in {"missing", "wrong-root"}:
+        with pytest.raises(HubInvalidResponse):
+            client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix="firmwares/")
+    else:
+        result = client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix="firmwares/")
+        assert result.files == ((("firmwares/1.json", b"{}"),) if layout == "shared" else ())
