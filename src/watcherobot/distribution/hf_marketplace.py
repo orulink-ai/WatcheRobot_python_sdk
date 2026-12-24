@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import time
@@ -29,6 +30,30 @@ from .ports import (
     RepositoryRevision,
     HubRevisionNotFound,
 )
+
+
+# Git ETags are 40 hex digits. LFS and Xet use 64-digit digests.
+_BLOB_NAME = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def _catalog_blob(entry: Path, root: Path, commit: str) -> Path | None:
+    if root.name != commit or root.parent.name != "snapshots":
+        raise HubInvalidResponse("Unexpected catalog snapshot layout")
+    repo = root.parent.parent
+    first = Path(os.path.abspath(entry.parent / entry.readlink()))
+    if first.parent != repo / "blobs" or not _BLOB_NAME.fullmatch(first.name):
+        return None
+    target = first.resolve(strict=True)
+    if target == first:
+        return target
+    if first.parent.is_symlink() or not first.is_symlink():
+        return None
+    # Shared Xet objects live one level above the repository, sharded by digest.
+    if len(target.name) == 64 and _BLOB_NAME.fullmatch(target.name):
+        expected = repo.parent / "blobs" / target.name[:2] / target.name
+        if target == expected and entry.resolve(strict=True) == target:
+            return target
+    return None
 
 
 _FULL_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -104,6 +129,8 @@ class HuggingFaceMarketplaceHubClient:
                 raise HubInvalidResponse(
                     "Hugging Face catalog snapshot returned an invalid local path"
                 )
+            if not Path(downloaded_root).is_dir():
+                raise HubInvalidResponse("Missing catalog snapshot directory")
             root_path = Path(downloaded_root).resolve(strict=True)
             prefix_dir = root_path / Path(*normalized_prefix.strip("/").split("/"))
             entries: list[tuple[str, bytes]] = []
@@ -113,12 +140,10 @@ class HuggingFaceMarketplaceHubClient:
                         continue
                     content_path = file_path
                     if file_path.is_symlink():
-                        # Hub snapshots link entries to content-addressed blobs in this repo.
-                        content_path = file_path.resolve(strict=True)
-                        if (root_path.name != commit or root_path.parent.name != "snapshots"
-                                or content_path.parent != root_path.parent.parent / "blobs"
-                                or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", content_path.name)):
+                        blob = _catalog_blob(file_path, root_path, commit)
+                        if blob is None:
                             continue
+                        content_path = blob
                     rel_path = file_path.relative_to(root_path).as_posix()
                     entries.append((rel_path, _read_downloaded_file(str(content_path))))
             entries.sort(key=lambda item: item[0])

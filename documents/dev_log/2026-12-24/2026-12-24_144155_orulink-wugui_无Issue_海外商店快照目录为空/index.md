@@ -6,3 +6,6 @@ Thu Dec 24 14:41:55 CST 2026 orulink-wugui 建档，Codex 执行。main 无 Issu
 
 ### 2026-12-24 18:38 UTC+8 · orulink-wugui / Codex · 功能分支待审
 基于 7b41b7a 在 Python 3.12 下重新执行 tests/distribution/test_hf_marketplace.py，23 项通过。与 WatcheRobot_client 同名分支配套，不涉及设备业务帧或路由改动。未发布 SDK。
+
+18:56 orulink-wugui 依 PR 190 审查补充共享对象路径和无效缓存测试。
+18:56 orulink-wugui 支持同仓摘要与共享分片对象，拒绝错误层级和越界链接。三项红测转绿，目录单测 28 通过。配套 WatcheRobot_client 同名分支。

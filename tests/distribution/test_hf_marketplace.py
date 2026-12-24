@@ -554,3 +554,35 @@ def test_catalog_accepts_only_same_repository_snapshot_blobs(tmp_path):
     catalog = client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix='firmwares/')
     assert catalog.files == (('firmwares/demo/1.json', b'{}'),)
     assert not client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix='apps/').files
+
+
+@pytest.mark.parametrize("layout", ["shared", "wrong-shard", "bad-name", "missing", "wrong-root"])
+def test_catalog_cache_layout(tmp_path, layout):
+    repo = tmp_path / "datasets--demo"
+    root = repo / "snapshots" / (COMMIT if layout != "wrong-root" else "other")
+    if layout != "missing":
+        folder = root / "firmwares"
+        folder.mkdir(parents=True)
+        shard = "cd" if layout == "wrong-shard" else "cc"
+        shared = tmp_path / "blobs" / shard / ("c" * 64)
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b"{}")
+        first = repo / "blobs" / ("bad" if layout == "bad-name" else "a" * 64)
+        first.parent.mkdir()
+        try:
+            first.symlink_to(shared)
+            (folder / "1.json").symlink_to(first)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+
+    class Api(FakePublicHfApi):
+        def snapshot_download(self, **kwargs):
+            return str(root)
+
+    client, _ = _client(Api())
+    if layout in {"missing", "wrong-root"}:
+        with pytest.raises(HubInvalidResponse):
+            client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix="firmwares/")
+    else:
+        result = client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix="firmwares/")
+        assert result.files == ((("firmwares/1.json", b"{}"),) if layout == "shared" else ())
