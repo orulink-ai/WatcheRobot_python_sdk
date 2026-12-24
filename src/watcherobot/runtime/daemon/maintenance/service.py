@@ -102,16 +102,51 @@ class MaintenanceJob:
 Progress = Callable[[str, int, str], None]
 
 
+def _is_macos_watcher_channel_b(item: Any) -> bool:
+    device = str(getattr(item, "device", "") or "")
+    if not device.startswith("/dev/cu."):
+        return False
+    metadata = " ".join(
+        str(getattr(item, field, "") or "")
+        for field in ("interface", "description", "hwid")
+    ).upper()
+    if re.search(r"(?:SERIAL|CHANNEL)[\s_-]*A\b", metadata):
+        return False
+    if re.search(r"(?:SERIAL|CHANNEL)[\s_-]*B\b", metadata):
+        return True
+    name = Path(device).name
+    serial_number = str(getattr(item, "serial_number", "") or "").strip()
+    if serial_number and name.endswith(f"{serial_number}3"):
+        return True
+    return name.startswith(("cu.wchusbserial", "cu.usbmodem")) and name.endswith("3")
+
+
+def _macos_port_identity(item: Any) -> str:
+    serial_number = str(getattr(item, "serial_number", "") or "").strip()
+    if serial_number:
+        return serial_number
+    location = str(getattr(item, "location", "") or "").strip()
+    if location:
+        return location
+    name = Path(str(getattr(item, "device", "") or "")).name
+    for prefix in ("cu.wchusbserial", "cu.usbmodem"):
+        if name.startswith(prefix):
+            stem = name[len(prefix) :]
+            return stem[:-1] if stem.endswith(("1", "3")) else stem
+    return name
+
+
 def _is_watcher_esp32_port(item: Any) -> bool:
     """Return whether a serial descriptor is WatcheRobot's CH342 channel B."""
 
+    if getattr(item, "vid", None) != 0x1A86 or getattr(item, "pid", None) != 0x55D2:
+        return False
+    device = str(getattr(item, "device", "") or "")
+    if device.startswith("/dev/cu."):
+        return _is_macos_watcher_channel_b(item)
     description = str(getattr(item, "description", "") or "").upper()
-    return (
-        getattr(item, "vid", None) == 0x1A86
-        and getattr(item, "pid", None) == 0x55D2
-        and "USB-ENHANCED-SERIAL-B" in description
-        and "CH342" in description
-    )
+    hwid = str(getattr(item, "hwid", "") or "").upper()
+    return ("USB-ENHANCED-SERIAL-B" in description and "CH342" in description) or "MI_02" in hwid
 
 
 class MaintenanceService:
@@ -125,17 +160,33 @@ class MaintenanceService:
         self._work_requests: dict[str, tuple[dict[str, Any] | None, Path | None]] = {}
 
     def ports(self) -> list[dict[str, Any]]:
-        result = []
-        for item in list_ports.comports():
-            if not _is_watcher_esp32_port(item):
-                continue
-            result.append({
+        matched = [item for item in list_ports.comports() if _is_watcher_esp32_port(item)]
+        macos_items = [item for item in matched if str(getattr(item, "device", "") or "").startswith("/dev/cu.")]
+        other_items = [item for item in matched if not str(getattr(item, "device", "") or "").startswith("/dev/cu.")]
+        if macos_items:
+            grouped: dict[str, list[Any]] = {}
+            for item in macos_items:
+                grouped.setdefault(_macos_port_identity(item), []).append(item)
+            deduped = []
+            for group in grouped.values():
+                group.sort(
+                    key=lambda item: (
+                        not str(getattr(item, "device", "") or "").startswith("/dev/cu.wchusbserial"),
+                        str(getattr(item, "device", "") or ""),
+                    )
+                )
+                deduped.append(group[0])
+            matched = [*other_items, *deduped]
+        result = [
+            {
                 "device": item.device,
                 "description": item.description or "",
                 "hwid": item.hwid or "",
                 "vid": item.vid,
                 "pid": item.pid,
-            })
+            }
+            for item in matched
+        ]
         return sorted(result, key=lambda item: _port_sort_key(str(item["device"])))
 
     def validate_package(self, kind: str, package_path: str) -> dict[str, Any]:

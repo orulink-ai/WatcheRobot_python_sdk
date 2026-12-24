@@ -134,3 +134,96 @@ def test_legacy_migration_rejects_other_instances(monkeypatch, identity):
     with pytest.raises(RuntimeError, match="belongs to"):
         process_shutdown.stop_legacy_listener()
     capture.assert_not_called()
+
+
+def test_legacy_migration_falls_back_to_per_process_scan_on_access_denied(
+    monkeypatch,
+):
+    from watcherobot import cli
+    from watcherobot.runtime.daemon import instance
+
+    monkeypatch.setattr(
+        instance, "default_runtime_instance_root", instance.system_runtime_instance_root
+    )
+    monkeypatch.setenv("WATCHER_RUNTIME_CONTROL_PORT", "8767")
+    monkeypatch.setattr(
+        process_shutdown.psutil,
+        "net_connections",
+        Mock(side_effect=process_shutdown.psutil.AccessDenied(0)),
+    )
+
+    denied_proc = Mock(spec=["pid", "net_connections"])
+    denied_proc.pid = 10
+    denied_proc.net_connections.side_effect = process_shutdown.psutil.AccessDenied(10)
+
+    owner_proc = Mock(spec=["pid", "net_connections"])
+    owner_proc.pid = 456
+    owner_proc.net_connections.return_value = [
+        SimpleNamespace(
+            status=process_shutdown.psutil.CONN_LISTEN,
+            laddr=SimpleNamespace(port=8767),
+        )
+    ]
+
+    monkeypatch.setattr(
+        process_shutdown.psutil, "process_iter", lambda: [denied_proc, owner_proc]
+    )
+    monkeypatch.setattr(cli, "_request_json", lambda *args, **kwargs: {})
+
+    captured_runtime = Mock()
+    captured_runtime.username.return_value = "tester"
+    current_proc = Mock()
+    current_proc.username.return_value = "tester"
+    monkeypatch.setattr(process_shutdown.psutil, "Process", lambda: current_proc)
+    capture = Mock(return_value=[captured_runtime])
+    force_stop = Mock()
+    monkeypatch.setattr(process_shutdown, "capture_runtime", capture)
+    monkeypatch.setattr(process_shutdown, "force_stop", force_stop)
+
+    assert process_shutdown.stop_legacy_listener() is True
+    capture.assert_called_once_with(456, 8767)
+    force_stop.assert_called_once_with([captured_runtime])
+
+
+def test_legacy_migration_handles_real_socket_without_access_denied(monkeypatch):
+    import os
+    import socket
+    from watcherobot import cli
+    from watcherobot.runtime.daemon import instance
+
+    monkeypatch.setattr(
+        instance, "default_runtime_instance_root", instance.system_runtime_instance_root
+    )
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        port = sock.getsockname()[1]
+        monkeypatch.setenv("WATCHER_RUNTIME_CONTROL_PORT", str(port))
+        monkeypatch.setattr(cli, "_request_json", lambda *args, **kwargs: {})
+        captured = Mock()
+        captured.username.return_value = process_shutdown.psutil.Process().username()
+        capture = Mock(return_value=[captured])
+        force_stop = Mock()
+        monkeypatch.setattr(process_shutdown, "capture_runtime", capture)
+        monkeypatch.setattr(process_shutdown, "force_stop", force_stop)
+
+        assert process_shutdown.stop_legacy_listener() is True
+        capture.assert_called_once_with(os.getpid(), port)
+        force_stop.assert_called_once_with([captured])
+
+
+def test_importing_cli_does_not_eagerly_load_dulwich():
+    import subprocess
+    import sys
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, watcherobot.cli; assert 'dulwich' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr

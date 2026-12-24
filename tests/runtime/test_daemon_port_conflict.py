@@ -583,3 +583,70 @@ def test_external_listener_reuse_policy(
     with pytest.raises(RuntimeError, match="stop before binding"):
         asyncio.run(server.start())
     assert serve.await_args.kwargs.get("reuse_address") is expected_reuse
+
+
+def test_find_psutil_port_owner_falls_back_to_process_iter_on_access_denied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psutil
+    from watcherobot.runtime.daemon import port_diagnostics
+
+    monkeypatch.setattr(
+        psutil, "net_connections", Mock(side_effect=psutil.AccessDenied(0))
+    )
+
+    denied_proc = Mock(spec=["pid", "net_connections"])
+    denied_proc.pid = 11
+    denied_proc.net_connections.side_effect = psutil.AccessDenied(11)
+
+    tcp_proc = Mock(spec=["pid", "net_connections"])
+    tcp_proc.pid = 222
+    tcp_proc.net_connections.return_value = [
+        SimpleNamespace(
+            status=psutil.CONN_LISTEN, laddr=SimpleNamespace(port=8765)
+        )
+    ]
+
+    udp_proc = Mock(spec=["pid", "connections"])
+    udp_proc.pid = 333
+    udp_proc.connections.return_value = [
+        SimpleNamespace(status="NONE", laddr=SimpleNamespace(port=37021))
+    ]
+
+    monkeypatch.setattr(
+        psutil, "process_iter", lambda: [denied_proc, tcp_proc, udp_proc]
+    )
+    monkeypatch.setattr(
+        port_diagnostics,
+        "_process_name_for_pid",
+        lambda pid: {222: "watcher-app", 333: "pairing-app"}.get(pid),
+    )
+
+    assert port_diagnostics._find_psutil_port_owner(8765, "tcp") == (
+        222,
+        "watcher-app",
+    )
+    assert port_diagnostics._find_psutil_port_owner(37021, "udp") == (
+        333,
+        "pairing-app",
+    )
+
+
+def test_diagnose_port_conflict_identifies_real_local_listener_on_host() -> None:
+    import os
+    from watcherobot.runtime.daemon.port_diagnostics import diagnose_port_conflict
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        port = sock.getsockname()[1]
+        info = diagnose_port_conflict(
+            port,
+            protocol="tcp",
+            service="external_ws",
+            exc=OSError(errno.EADDRINUSE, "Address already in use"),
+        )
+
+    assert info.owner_source == "process"
+    assert info.owner_pid == os.getpid()
+    assert info.owner_name is not None

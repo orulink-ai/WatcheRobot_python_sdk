@@ -254,6 +254,38 @@ def _process_name_for_pid(pid: int) -> str | None:
         return None
 
 
+def _collect_psutil_connections(
+    psutil_mod: Any,
+    kind: str,
+) -> list[tuple[int | None, Any]]:
+    try:
+        return [
+            (getattr(conn, "pid", None), conn)
+            for conn in psutil_mod.net_connections(kind=kind)
+        ]
+    except psutil_mod.AccessDenied:
+        # On macOS (and restricted Unix), system-wide net_connections() requires root,
+        # while per-process inspection succeeds for every process owned by the current user.
+        collected: list[tuple[int | None, Any]] = []
+        for proc in psutil_mod.process_iter():
+            inspect_connections = getattr(proc, "net_connections", None)
+            if inspect_connections is None:
+                inspect_connections = getattr(proc, "connections", None)
+            if inspect_connections is None:
+                continue
+            try:
+                proc_conns = inspect_connections(kind=kind)
+            except (
+                psutil_mod.AccessDenied,
+                psutil_mod.NoSuchProcess,
+                psutil_mod.ZombieProcess,
+            ):
+                continue
+            for conn in proc_conns:
+                collected.append((proc.pid, conn))
+        return collected
+
+
 def _find_psutil_port_owner(
     port: int,
     protocol: PortProtocol,
@@ -262,18 +294,17 @@ def _find_psutil_port_owner(
         import psutil
 
         kind = "tcp" if protocol == "tcp" else "udp"
-        connections = psutil.net_connections(kind=kind)
+        connections = _collect_psutil_connections(psutil, kind)
     except Exception:
         return (None, None)
 
     system_pid: int | None = None
-    for conn in connections:
+    for pid, conn in connections:
         laddr = getattr(conn, "laddr", None)
         if not laddr or getattr(laddr, "port", None) != port:
             continue
         if protocol == "tcp" and getattr(conn, "status", None) != psutil.CONN_LISTEN:
             continue
-        pid = getattr(conn, "pid", None)
         if not isinstance(pid, int) or pid <= 0:
             continue
         if os.name == "nt" and pid == 4:

@@ -36,11 +36,6 @@ from watcherobot.application.project import (
     default_application_project_metadata,
     init_application_project,
 )
-from watcherobot.distribution.cli import (
-    add_distribution_commands,
-    is_distribution_command,
-    run_command as run_distribution_command,
-)
 from watcherobot.distribution.install import (
     ApplicationInstallError,
     list_installed_applications,
@@ -253,6 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Installed Application ID to run",
     )
+    from watcherobot.distribution.cli import add_distribution_commands
+
     add_distribution_commands(app_commands)
     from watcherobot.firmware.cli import add_commands as add_firmware_commands
 
@@ -424,6 +421,11 @@ def main(argv: list[str] | None = None) -> int:
             return _run_application_init(args)
         if args.command == "app" and args.app_command == "configure":
             return _run_application_configure(args.application, service=args.service)
+        from watcherobot.distribution.cli import (
+            is_distribution_command,
+            run_command as run_distribution_command,
+        )
+
         if is_distribution_command(args):
             return run_distribution_command(args)
         if args.command == "app":

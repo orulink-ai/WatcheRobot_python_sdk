@@ -56,6 +56,37 @@ def force_stop(processes: list[psutil.Process]) -> None:
         raise RuntimeError("Previous Runtime still holds files; operation cancelled")
 
 
+def _listening_tcp_pids(port: int) -> set[int]:
+    """Return PIDs listening on `port`, falling back to per-process inspection on macOS."""
+    try:
+        return {
+            item.pid
+            for item in psutil.net_connections(kind="tcp")
+            if item.status == psutil.CONN_LISTEN
+            and item.laddr
+            and item.laddr.port == port
+            and item.pid is not None
+        }
+    except psutil.AccessDenied:
+        owners: set[int] = set()
+        for proc in psutil.process_iter():
+            inspect_connections = getattr(proc, "net_connections", None)
+            if inspect_connections is None:
+                inspect_connections = proc.connections
+            try:
+                connections = inspect_connections(kind="tcp")
+            except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+                continue
+            if any(
+                item.status == psutil.CONN_LISTEN
+                and item.laddr
+                and item.laddr.port == port
+                for item in connections
+            ):
+                owners.add(proc.pid)
+        return owners
+
+
 def stop_legacy_listener() -> bool:
     """Migrate a legacy default listener only after OS-level verification."""
     from .daemon.instance import (
@@ -70,14 +101,7 @@ def stop_legacy_listener() -> bool:
     port = int(os.environ.get("WATCHER_RUNTIME_CONTROL_PORT", "8767"))
     if port == 0:
         return False
-    owners = {
-        item.pid
-        for item in psutil.net_connections(kind="tcp")
-        if item.status == psutil.CONN_LISTEN
-        and item.laddr
-        and item.laddr.port == port
-        and item.pid is not None
-    }
+    owners = _listening_tcp_pids(port)
     if len(owners) != 1:
         return False
     try:
