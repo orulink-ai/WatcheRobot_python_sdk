@@ -195,6 +195,34 @@ def test_resolve_external_firmware_image_caches_by_commit_and_falls_back(
     )
 
 
+def test_resolve_external_firmware_image_hf_explicitly_disables_local_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_tokens: list[object] = []
+    img_file = tmp_path / "icon.png"
+    img_file.write_bytes(_ONE_PIXEL_PNG)
+
+    class _FakeHfApi:
+        def __init__(self, *, token: object = None) -> None:
+            seen_tokens.append(token)
+
+        def hf_hub_download(self, **kwargs: Any) -> str:
+            return str(img_file)
+
+    monkeypatch.setattr("huggingface_hub.HfApi", _FakeHfApi)
+
+    resolved = _resolve_external_firmware_image(
+        provider="huggingface",
+        repo_id="alice/WatcherRobot-Firmware-demo",
+        commit=_COMMIT_A,
+        rel_path="versions/1.0.0/icon.png",
+        cache_root=tmp_path / "cache",
+        is_cover=False,
+    )
+    assert resolved.startswith("data:image/png;base64,")
+    assert seen_tokens == [False]
+
+
 def test_gitee_create_catalog_pr_uses_create_action_for_new_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

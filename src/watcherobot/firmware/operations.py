@@ -205,7 +205,7 @@ def _resolve_external_firmware_image(
             from huggingface_hub import HfApi
             from watcherobot.distribution.hf_marketplace import read_bounded_hf_file
 
-            downloaded = HfApi().hf_hub_download(
+            downloaded = HfApi(token=False).hf_hub_download(
                 repo_id=target_repo_id,
                 repo_type="dataset",
                 filename=rel_path,
