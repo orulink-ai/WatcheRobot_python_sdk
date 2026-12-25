@@ -586,3 +586,46 @@ def test_catalog_cache_layout(tmp_path, layout):
     else:
         result = client.read_public_catalog_directory(repo_id=CATALOG_REPO, prefix="firmwares/")
         assert result.files == ((("firmwares/1.json", b"{}"),) if layout == "shared" else ())
+
+
+def test_publish_client_read_catalog_directory_reuses_snapshot_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from watcherobot.distribution.hf_publish import HuggingFacePublishHubClient
+    from watcherobot.distribution.ports import AccessToken
+
+    root = tmp_path / "snapshots" / COMMIT
+    folder = root / "firmwares" / "demo"
+    folder.mkdir(parents=True)
+    entry = folder / "1.0.0.json"
+    entry.write_bytes(b'{"schema_version": 2}')
+
+    seen_calls: list[tuple[object, str, str]] = []
+    real_reader = hf_marketplace.read_catalog_snapshot_directory
+
+    def _spy_reader(downloaded_root: object, *, normalized_prefix: str, commit: str):
+        seen_calls.append((downloaded_root, normalized_prefix, commit))
+        return real_reader(
+            downloaded_root,
+            normalized_prefix=normalized_prefix,
+            commit=commit,
+        )
+
+    monkeypatch.setattr(
+        "watcherobot.distribution.hf_publish.read_catalog_snapshot_directory",
+        _spy_reader,
+    )
+
+    class Api(FakePublicHfApi):
+        def snapshot_download(self, **kwargs):
+            return str(root)
+
+    publish_client = HuggingFacePublishHubClient(api_factory=lambda _tok: Api())
+    doc = publish_client.read_catalog_directory(
+        AccessToken("hf_test"),
+        repo_id=CATALOG_REPO,
+        prefix="firmwares/",
+    )
+    assert doc.commit == COMMIT
+    assert doc.files == (("firmwares/demo/1.0.0.json", b'{"schema_version": 2}'),)
+    assert seen_calls == [(str(root), "firmwares/", COMMIT)]

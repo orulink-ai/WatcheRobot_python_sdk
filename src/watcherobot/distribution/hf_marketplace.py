@@ -56,6 +56,38 @@ def _catalog_blob(entry: Path, root: Path, commit: str) -> Path | None:
     return None
 
 
+def read_catalog_snapshot_directory(
+    downloaded_root: object,
+    *,
+    normalized_prefix: str,
+    commit: str,
+) -> tuple[tuple[str, bytes], ...]:
+    """Read bounded JSON entries from a Hugging Face snapshot cache directory."""
+    if not isinstance(downloaded_root, str) or not downloaded_root:
+        raise HubInvalidResponse(
+            "Hugging Face catalog snapshot returned an invalid local path"
+        )
+    if not Path(downloaded_root).is_dir():
+        raise HubInvalidResponse("Missing catalog snapshot directory")
+    root_path = Path(downloaded_root).resolve(strict=True)
+    prefix_dir = root_path / Path(*normalized_prefix.strip("/").split("/"))
+    entries: list[tuple[str, bytes]] = []
+    if prefix_dir.is_dir() and prefix_dir.resolve() == prefix_dir:
+        for file_path in sorted(prefix_dir.rglob("*.json")):
+            if not file_path.is_file():
+                continue
+            content_path = file_path
+            if file_path.is_symlink():
+                blob = _catalog_blob(file_path, root_path, commit)
+                if blob is None:
+                    continue
+                content_path = blob
+            rel_path = file_path.relative_to(root_path).as_posix()
+            entries.append((rel_path, _read_downloaded_file(str(content_path))))
+    entries.sort(key=lambda item: item[0])
+    return tuple(entries)
+
+
 _FULL_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 _METADATA_REMOVE_ATTEMPTS = 5
 _METADATA_REMOVE_DELAY_SECONDS = 0.1
@@ -125,33 +157,16 @@ class HuggingFaceMarketplaceHubClient:
                     f"{normalized_prefix}**/*.json",
                 ],
             )
-            if not isinstance(downloaded_root, str) or not downloaded_root:
-                raise HubInvalidResponse(
-                    "Hugging Face catalog snapshot returned an invalid local path"
-                )
-            if not Path(downloaded_root).is_dir():
-                raise HubInvalidResponse("Missing catalog snapshot directory")
-            root_path = Path(downloaded_root).resolve(strict=True)
-            prefix_dir = root_path / Path(*normalized_prefix.strip("/").split("/"))
-            entries: list[tuple[str, bytes]] = []
-            if prefix_dir.is_dir() and prefix_dir.resolve() == prefix_dir:
-                for file_path in sorted(prefix_dir.rglob("*.json")):
-                    if not file_path.is_file():
-                        continue
-                    content_path = file_path
-                    if file_path.is_symlink():
-                        blob = _catalog_blob(file_path, root_path, commit)
-                        if blob is None:
-                            continue
-                        content_path = blob
-                    rel_path = file_path.relative_to(root_path).as_posix()
-                    entries.append((rel_path, _read_downloaded_file(str(content_path))))
-            entries.sort(key=lambda item: item[0])
+            files = read_catalog_snapshot_directory(
+                downloaded_root,
+                normalized_prefix=normalized_prefix,
+                commit=commit,
+            )
         except HubInvalidResponse:
             raise
         except Exception as exc:
             _raise_public_error(exc, not_found="file")
-        return CatalogDirectoryDocument(commit=commit, files=tuple(entries))
+        return CatalogDirectoryDocument(commit=commit, files=files)
 
     def read_repository_file(
         self,
