@@ -168,7 +168,9 @@ def test_sdk_media_lab_runs_without_rtc_and_hides_rtc_routes_and_panels(tmp_path
         assert "rtc" not in status_response.json()
 
 
-def test_robot_intercom_entrypoint_reports_clear_disabled_error() -> None:
+def test_robot_intercom_entrypoint_reports_clear_disabled_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import asyncio
     import sys
 
@@ -179,11 +181,18 @@ def test_robot_intercom_entrypoint_reports_clear_disabled_error() -> None:
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(intercom_root))
+    leaked_names = ("service", "local_http")
+    saved_modules = {name: sys.modules.get(name) for name in leaked_names}
+    for name in leaked_names:
+        sys.modules.pop(name, None)
+    monkeypatch.syspath_prepend(str(intercom_root))
     try:
         spec.loader.exec_module(module)
+        with pytest.raises(RuntimeError, match="temporarily unavailable"):
+            asyncio.run(module.main())
     finally:
-        sys.path.remove(str(intercom_root))
-
-    with pytest.raises(RuntimeError, match="temporarily unavailable"):
-        asyncio.run(module.main())
+        for name, previous in saved_modules.items():
+            if previous is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous

@@ -122,6 +122,8 @@ SDK 当前通过 `watcherobot.application.rtc`（`ApplicationRtc`、`context.rtc
   5. `examples/sdk_media_lab/service.py` 场景采样移除空 `"rtc": {}` 键（同步更新 `tests/test_sdk_media_lab.py`）；
   6. `tests/test_bundled_apps.py` 复用 `tests/application/test_rtc_disabled.py` 的 `EXCLUDED_RTC_BUNDLED_FILES` 消除重复清单；
   7. `src/watcherobot/application/rtc.py` 顶部补充完整恢复文件锚点清单。
+- PR #197 CI 隔离修复（2026-12-30 23:07）：
+  - `tests/application/test_rtc_disabled.py::test_robot_intercom_entrypoint_reports_clear_disabled_error` 在动态加载 `examples/robot_intercom/app.py` 后新增 `sys.modules`（`service`、`local_http`）现场保存与还原，修复对后续 `tests/test_media_lab_shutdown.py` 造成的跨用例模块污染；本地串联复跑 `tests/application/test_rtc_disabled.py` 与 `tests/test_media_lab_shutdown.py` 等 45 项用例全部通过。
 
 ### 其他验证与缺口
 - 手工测试及结果：本次未连真机手工启动浏览器验证（本地已完成 FastAPI TestClient 路由/页面检查、JS 语法检查、wheel 打包产物检查及全量自动化测试）。
