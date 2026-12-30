@@ -491,14 +491,24 @@ class ApplicationRuntimeManager:
                 return_code=return_code,
             )
 
-    def _on_channel_lost(self, _channel: ApplicationChannel) -> None:
+    def _on_channel_lost(self, channel: ApplicationChannel) -> None:
         if not self._closing:
             asyncio.create_task(
-                self._handle_channel_lost(),
+                self._handle_channel_lost(channel),
                 name="application-channel-loss-cleanup",
             )
 
-    async def _handle_channel_lost(self) -> None:
+    async def _handle_channel_lost(
+        self,
+        channel: ApplicationChannel | None = None,
+    ) -> None:
+        app_id = self.registry.current_app
+        if app_id is not None:
+            channel_label = channel.value if channel is not None else "unknown"
+            await self._record_lifecycle_log(
+                app_id,
+                f"Application channel lost: channel={channel_label}",
+            )
         process = self._process
         if process is None:
             await self._abort_for_error()
@@ -509,6 +519,11 @@ class ApplicationRuntimeManager:
                 timeout=self._channel_loss_grace_timeout,
             )
         except asyncio.TimeoutError:
+            if app_id is not None:
+                await self._record_lifecycle_log(
+                    app_id,
+                    "Application channel-loss grace timeout expired; terminating process tree",
+                )
             await self._abort_for_error()
             return
         await self._finalize_exited_process(
