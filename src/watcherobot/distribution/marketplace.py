@@ -42,6 +42,9 @@ from .ports import HubError, HubInvalidResponse, HubRateLimitError, MarketplaceH
 
 _MARKETPLACE_CACHE_SCHEMA_VERSION = 2
 _MAX_CONCURRENT_ENTRIES = 8
+_MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024
+_MAX_CACHED_ENTRIES = 128
+_MIN_COVER_BUDGET_BYTES = 256
 
 
 def default_marketplace_cache_root() -> Path:
@@ -213,7 +216,7 @@ def _read_cached_entry(
         return None
     path = _entry_cache_path(cache_root, provider, entry.repo_id, entry.commit)
     try:
-        if not path.is_file():
+        if not path.is_file() or path.stat().st_size > _MAX_CACHE_FILE_BYTES:
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
         if (
@@ -270,6 +273,19 @@ def _write_cached_entry(
             "cover_data_url": cover_data_url_value,
         },
     )
+    _prune_cached_entries(path.parent)
+
+
+def _prune_cached_entries(entries_dir: Path) -> None:
+    try:
+        files = [p for p in entries_dir.glob("*.json") if p.is_file()]
+        if len(files) <= _MAX_CACHED_ENTRIES:
+            return
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in files[_MAX_CACHED_ENTRIES:]:
+            stale.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _snapshot_cache_path(cache_root: Path, provider: str) -> Path:
@@ -287,7 +303,7 @@ def _read_cached_snapshot(
         return None
     path = _snapshot_cache_path(cache_root, provider)
     try:
-        if not path.is_file():
+        if not path.is_file() or path.stat().st_size > _MAX_CACHE_FILE_BYTES:
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
         if (
@@ -580,7 +596,7 @@ def load_official_marketplace(
                 hub=hub,
                 cache_root=effective_cache_root,
                 read_icon=icon_budget_probe > 0,
-                read_cover=cover_budget_probe >= 256,
+                read_cover=cover_budget_probe >= _MIN_COVER_BUDGET_BYTES,
             )
             if resolved.icon_data_url is not None and len(resolved.icon_data_url) <= icon_budget_probe:
                 icon_budget_probe -= len(resolved.icon_data_url)

@@ -32,13 +32,33 @@ def _read_safe_repo_file(
         return None
 
 
+def _is_valid_gif_bytes(data: bytes) -> bool:
+    if not data.startswith((b"GIF87a", b"GIF89a")):
+        return False
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    try:
+        with Image.open(BytesIO(data)) as img:
+            if (img.format or "").upper() != "GIF":
+                return False
+            width, height = img.size
+            if width <= 0 or height <= 0 or width * height > 25_000_000:
+                return False
+            img.load()
+        return True
+    except Exception:
+        return False
+
+
 def validate_application_icon_bytes(data: bytes) -> bool:
     """Return whether bytes are a bounded, decodable icon (PNG/JPEG/WebP/GIF/SVG up to 5 MiB)."""
     if not data or len(data) > MAX_APPLICATION_IMAGE_BYTES:
         return False
-    if image_data_url(data) is not None:
-        return True
     if data.startswith((b"GIF87a", b"GIF89a")):
+        return _is_valid_gif_bytes(data)
+    if image_data_url(data) is not None:
         return True
     try:
         validate_application_image_bytes(data, label="icon")

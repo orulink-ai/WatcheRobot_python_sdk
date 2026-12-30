@@ -421,22 +421,54 @@ class GiteeGitRepository:
     def _prune(self, keep: Path) -> None:
         try:
             with FileLock(str(self.cache_root / ".prune.lock"), timeout=2):
-                entries = [
-                    p
-                    for p in self.cache_root.iterdir()
-                    if p.is_dir() and not p.name.startswith(".")
-                ]
+                locks_dir = self.cache_root / ".locks"
+                now = time.time()
+                entries: list[Path] = []
+                for p in self.cache_root.iterdir():
+                    if not p.is_dir():
+                        continue
+                    if p.name.startswith(".fetch-"):
+                        try:
+                            if now - p.stat().st_mtime > 600:
+                                shutil.rmtree(p, ignore_errors=True)
+                        except OSError:
+                            pass
+                        continue
+                    if p.name.startswith("."):
+                        continue
+                    entries.append(p)
                 entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                keep_name = keep.name
+                keep_entry = self.cache_root / keep_name
                 total = 0
-                for entry in [keep] + [p for p in entries if p != keep]:
+                for entry in [keep_entry] + [p for p in entries if p.name != keep_name]:
                     try:
                         total += sum(
                             p.stat().st_size for p in entry.rglob("*") if p.is_file()
                         )
-                        if total > _MAX_CACHE_BYTES and entry != keep:
-                            shutil.rmtree(entry, ignore_errors=True)
+                        if total > _MAX_CACHE_BYTES and entry.name != keep_name:
+                            entry_lock = FileLock(
+                                str(locks_dir / f"{entry.name}.lock"), timeout=0
+                            )
+                            try:
+                                with entry_lock:
+                                    shutil.rmtree(entry, ignore_errors=True)
+                            except Timeout:
+                                continue
                     except OSError:
                         continue
+                if locks_dir.is_dir():
+                    for lock_file in locks_dir.glob("*.lock"):
+                        entry_name = lock_file.stem
+                        if (self.cache_root / entry_name).exists():
+                            continue
+                        try:
+                            if now - lock_file.stat().st_mtime > 600:
+                                with FileLock(str(lock_file), timeout=0):
+                                    pass
+                                lock_file.unlink(missing_ok=True)
+                        except (OSError, Timeout):
+                            continue
         except Timeout:
             pass
 

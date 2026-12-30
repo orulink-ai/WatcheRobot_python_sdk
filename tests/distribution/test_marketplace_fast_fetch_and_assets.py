@@ -319,3 +319,67 @@ def test_firmware_store_hosted_image_cache_survives_catalog_commit_change(
     )
     assert second == first
     assert len(calls) == 1
+
+
+def test_validate_application_icon_bytes_rejects_fake_gif_and_accepts_real_gif() -> None:
+    from watcherobot.distribution.marketplace_icons import validate_application_icon_bytes
+
+    assert validate_application_icon_bytes(b"GIF89a" + b"not-a-real-gif" * 20) is False
+
+    buf = BytesIO()
+    Image.new("RGB", (8, 8), (12, 180, 90)).save(buf, format="GIF")
+    assert validate_application_icon_bytes(buf.getvalue()) is True
+
+
+def test_gitee_prune_skips_locked_entries_and_cleans_abandoned_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+    from filelock import FileLock
+    from watcherobot.distribution import gitee_git
+
+    monkeypatch.setattr(gitee_git, "_MAX_CACHE_BYTES", 10)
+    repo = gitee_git.GiteeGitRepository(cache_root=tmp_path)
+    locks_dir = tmp_path / ".locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
+
+    keep = tmp_path / "keep-entry"
+    locked = tmp_path / "locked-entry"
+    unlocked = tmp_path / "unlocked-entry"
+    abandoned = tmp_path / ".fetch-stale-123"
+    for directory, age in ((keep, 0), (locked, 100), (unlocked, 200), (abandoned, 1200)):
+        directory.mkdir()
+        payload = directory / "blob.bin"
+        payload.write_bytes(b"x" * 32)
+        ts = time.time() - age
+        os.utime(directory, (ts, ts))
+
+    with FileLock(str(locks_dir / "locked-entry.lock"), timeout=5):
+        repo._prune(keep)
+
+    assert keep.is_dir()
+    assert locked.is_dir()
+    assert not unlocked.exists()
+    assert not abandoned.exists()
+
+
+def test_firmware_snapshot_requires_matching_sdk_version_and_catalog_json(
+    tmp_path: Path,
+) -> None:
+    commit = "e" * 40
+    operations._write_marketplace_snapshot(tmp_path, "gitee", commit, [{"firmware_id": "demo"}])
+    # Missing catalog.json -> must not short-circuit
+    assert operations._read_marketplace_snapshot(tmp_path, "gitee", commit) is None
+
+    (tmp_path / "gitee" / "catalog.json").write_text('{"schema_version":1,"firmwares":[]}', encoding="utf-8")
+    hit = operations._read_marketplace_snapshot(tmp_path, "gitee", commit)
+    assert hit is not None
+    assert hit["catalog_commit"] == commit
+
+    # Mismatched watcherobot_version -> must not short-circuit
+    snap_path = tmp_path / "gitee" / "marketplace_snapshot.json"
+    snap_payload = json.loads(snap_path.read_text(encoding="utf-8"))
+    snap_payload["watcherobot_version"] = "0.0.0-old"
+    snap_path.write_text(json.dumps(snap_payload), encoding="utf-8")
+    assert operations._read_marketplace_snapshot(tmp_path, "gitee", commit) is None

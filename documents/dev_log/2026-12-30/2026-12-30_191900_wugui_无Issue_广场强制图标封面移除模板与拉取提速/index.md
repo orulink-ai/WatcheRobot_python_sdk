@@ -5,14 +5,14 @@
 - 创建时间及时区：2026-12-30 19:19:00 +08:00
 - 建档作者：wugui
 - 参与者：wugui
-- 最后更新时间：2026-12-30 19:45:00 +08:00
+- 最后更新时间：2026-12-30 20:00:00 +08:00
 - 关联 Issue / 需求：无Issue
 - 相关分支：`feat/marketplace-mandatory-assets-and-fast-fetch`
-- 关联 PR：
+- 关联 PR：https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/195
 - 涉及模块：`watcherobot.distribution`、`watcherobot.firmware`、`watcherobot.project`
 - 类型：功能 / 优化
 - 任务状态：已完成
-- 交付状态：本地修改（待提交）
+- 交付状态：已提 PR（准备合并）
 
 ## 背景与目标
 
@@ -106,6 +106,13 @@
 - 验证结果：复跑 `pytest tests/distribution tests/firmware`、`mypy src/watcherobot` 与 `git diff --check` 全部通过。
 - 相关材料：无
 - 尚存问题：准备提交并推送 PR。
+
+### 2026-12-30 20:00:00 +08:00｜wugui
+- 本次改动：按 PR #195 Luxiao 自动审查意见补充加固——① `gitee_git.py` 的 `_prune()` 在删除条目前以非阻塞 `_repo_lock(timeout=0)` 防并发删活跃目录，并恢复超时 `.fetch-*` 残留目录及过期空锁清理；② `marketplace_icons.py` 对 GIF 图标改用 PIL 真实解码校验，拒绝伪造魔数；③ `marketplace.py` 增加缓存文件 8 MiB 读取上限与 `entries/` 128 条 LRU 淘汰并提取常量 `_MIN_COVER_BUDGET_BYTES`；④ `firmware/operations.py` 固件快照短路增加 `watcherobot_version` 校验与 8 MiB 读取上限；⑤ 补齐对应单测回归。
+- 修改原因及决策变化：消除自动审查指出的并发 prune 竞态、崩溃残留泄漏、GIF 校验绕过与缓存无限增长隐患。
+- 验证结果：复跑 `pytest tests/distribution tests/firmware`、`mypy src/watcherobot` 与 `git diff --check` 全部通过。
+- 相关材料：PR #195（https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/195）
+- 尚存问题：推送后等待 CI 全绿执行合并。
 
 ## 关联历史
 

@@ -16,6 +16,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
+from watcherobot import __version__
 from watcherobot.distribution.credentials import SystemCredentialStore
 from watcherobot.distribution.providers import get_provider
 
@@ -273,12 +274,17 @@ def _read_marketplace_snapshot(
     path = root / provider / "marketplace_snapshot.json"
     catalog_path = root / provider / "catalog.json"
     try:
-        if not path.is_file() or not catalog_path.is_file():
+        if (
+            not path.is_file()
+            or not catalog_path.is_file()
+            or path.stat().st_size > 8 * 1024 * 1024
+        ):
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
         if (
             isinstance(payload, dict)
             and payload.get("schema_version") == _FIRMWARE_MARKETPLACE_SNAPSHOT_SCHEMA
+            and payload.get("watcherobot_version") == __version__
             and payload.get("catalog_commit") == expected_commit
             and isinstance(payload.get("firmwares"), list)
         ):
@@ -301,6 +307,7 @@ def _write_marketplace_snapshot(
             root / provider / "marketplace_snapshot.json",
             {
                 "schema_version": _FIRMWARE_MARKETPLACE_SNAPSHOT_SCHEMA,
+                "watcherobot_version": __version__,
                 "catalog_commit": commit,
                 "firmwares": firmwares,
             },
