@@ -8,10 +8,11 @@
 - 最后更新时间：2026-12-30 14:29:00 +08:00
 - 关联 Issue / 需求：无 Issue
 - 相关分支：`fix/daemon-disconnect-routing-isolation`
+- 关联 PR：`#193`
 - 涉及模块：`watcherobot.runtime.daemon.connections`、`watcherobot.runtime.daemon.application`
 - 类型：修复
 - 任务状态：已完成
-- 交付状态：待提交与合并 PR
+- 交付状态：已提交 PR #193，按评审意见补充丢帧日志与单测打磨
 
 ## 背景与目标
 

@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 import websockets
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
+from watcherobot.runtime.daemon.connections.registry import ExternalClientRole
 from watcherobot.runtime.daemon.runtime import DaemonRuntime
 from watcherobot.runtime.daemon.application.launcher import ApplicationLaunchError
 from watcherobot.runtime.daemon.application.session import (
@@ -706,11 +709,12 @@ asyncio.run(main())
             control_port=0,
             pairing_udp_port=0,
         )
-        runtime.application._channel_loss_grace_timeout = 0.25
+        runtime.application._channel_loss_grace_timeout = 0.15
         _select_python_application(runtime, app_dir)
         await runtime.start()
         device = await connect_runtime_hardware(runtime)
         reconnected_device = None
+        patched_sends: list[tuple[object, object]] = []
 
         try:
             await runtime.start_application()
@@ -721,23 +725,23 @@ asyncio.run(main())
             first_frame = json.loads(await asyncio.wait_for(device.recv(), timeout=2))
             assert first_frame["type"] == "ctrl.keepalive"
 
-            # Force a ConnectionClosed from the server-side device websocket
-            # right while the Application is continuously sending frames,
-            # reproducing the exact ping-timeout abort race.
-            from websockets.exceptions import ConnectionClosedError
-            from websockets.frames import Close
+            # Inject a server-side ConnectionClosedError on the device socket's
+            # send() while the Application keeps pumping outbound frames,
+            # exercising the concurrent send-during-device-disconnect path.
+            dropped_frames = asyncio.Event()
+            drop_count = 0
+            device_connections = runtime.connection_registry.connections_for(
+                ExternalClientRole.DEVICE
+            )
+            assert device_connections
+            for external in device_connections:
+                patched_sends.append((external.websocket, external.websocket.send))
 
-            for external in runtime.connection_registry.connections_for(
-                runtime.external_server.registry.connections_for.__self__.connections_for(
-                    __import__(
-                        "watcherobot.runtime.daemon.connections.registry",
-                        fromlist=["ExternalClientRole"],
-                    ).ExternalClientRole.DEVICE
-                )[0].role
-            ):
-                original_send = external.websocket.send
-
-                async def failing_send(_frame, _orig=original_send):
+                async def failing_send(_frame) -> None:
+                    nonlocal drop_count
+                    drop_count += 1
+                    if drop_count >= 5:
+                        dropped_frames.set()
                     raise ConnectionClosedError(
                         rcvd=None,
                         sent=Close(1006, "device ping timeout"),
@@ -745,9 +749,11 @@ asyncio.run(main())
 
                 external.websocket.send = failing_send  # type: ignore[method-assign]
 
-            # Wait past channel_loss_grace_timeout to ensure Daemon does NOT
-            # misclassify the device failure as an Application channel loss.
-            await asyncio.sleep(0.5)
+            # Wait until multiple outbound frames hit the closed device socket,
+            # then wait > 4x channel_loss_grace_timeout so any false channel-loss
+            # termination task would have completed.
+            await asyncio.wait_for(dropped_frames.wait(), timeout=2.0)
+            await asyncio.sleep(0.65)
             assert runtime.application.process_id == application_pid
             assert runtime.application.last_state is ApplicationState.RUNNING
             assert runtime.application.registry.active_run is not None
@@ -756,8 +762,8 @@ asyncio.run(main())
                 is ApplicationState.RUNNING
             )
 
-            # Now abort the dead device socket, reconnect a fresh hardware
-            # client, and verify the surviving Application seamlessly resumes.
+            # Close the failed device socket, reconnect a fresh hardware client,
+            # and verify the surviving Application seamlessly resumes routing.
             await device.close()
             await asyncio.sleep(0.1)
             reconnected_device = await connect_runtime_hardware(runtime)
@@ -767,6 +773,8 @@ asyncio.run(main())
             assert resumed_frame["type"] == "ctrl.keepalive"
             assert runtime.application.process_id == application_pid
         finally:
+            for ws, original_send in patched_sends:
+                ws.send = original_send  # type: ignore[attr-defined]
             await device.close()
             if reconnected_device is not None:
                 await reconnected_device.close()
