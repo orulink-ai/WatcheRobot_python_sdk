@@ -112,18 +112,43 @@ class FirmwarePlatform:
         self.provider = provider
         self.hf_factory = hf_factory or (lambda token: HfApi(token=token))
         self.client = client
+        self._last_catalog_assets: dict[str, bytes] = {}
 
-    def catalog(self) -> tuple[str, tuple[FirmwareRelease, ...]]:
+    def latest_catalog_commit(self) -> str:
         reader = (
             HuggingFaceMarketplaceHubClient()
             if self.provider == "huggingface"
             else GiteeGitRepository()
         )
-        document = reader.read_public_catalog_directory(
-            repo_id=get_provider(self.provider).catalog, prefix=f"{CATALOG_DIR}/"
+        return reader.latest_catalog_commit(repo_id=get_provider(self.provider).catalog)
+
+    def catalog(self) -> tuple[str, tuple[FirmwareRelease, ...]]:
+        commit, releases, assets = self.catalog_with_assets(include_assets=True)
+        self._last_catalog_assets = assets
+        return commit, releases
+
+    def catalog_with_assets(
+        self, *, include_assets: bool = True
+    ) -> tuple[str, tuple[FirmwareRelease, ...], dict[str, bytes]]:
+        reader = (
+            HuggingFaceMarketplaceHubClient()
+            if self.provider == "huggingface"
+            else GiteeGitRepository()
         )
-        return document.commit, parse_catalog_directory(
-            document.files, provider=self.provider
+        catalog_repo = get_provider(self.provider).catalog
+        if include_assets:
+            document, assets = reader.read_public_catalog_directory_with_assets(
+                repo_id=catalog_repo, prefix=f"{CATALOG_DIR}/"
+            )
+        else:
+            document = reader.read_public_catalog_directory(
+                repo_id=catalog_repo, prefix=f"{CATALOG_DIR}/"
+            )
+            assets = {}
+        return (
+            document.commit,
+            parse_catalog_directory(document.files, provider=self.provider),
+            assets,
         )
 
     def _gitee(
@@ -576,6 +601,10 @@ class FirmwarePlatform:
             from .publication import inspect_publication
 
             inspect_publication(verified)
+        if not release.icon_path or not release.cover_path:
+            raise FirmwareError(
+                "Submitting firmware requires both icon_path and cover_path"
+            )
         repository = (
             HuggingFacePublishHubClient()
             if self.provider == "huggingface"

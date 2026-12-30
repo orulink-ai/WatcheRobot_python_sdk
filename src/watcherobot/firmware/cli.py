@@ -29,6 +29,8 @@ def add_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) 
     prepare.add_argument("--cache-root", type=Path, required=True)
     for field in ("name", "version", "description", "id"):
         prepare.add_argument("--" + field)
+    prepare.add_argument("--icon", type=Path, help="Path to firmware icon image (up to 16 KiB)")
+    prepare.add_argument("--cover", type=Path, help="Path to firmware cover image")
     prepare.add_argument("--mode", choices=("full", "application"))
     prepare.add_argument("--application")
     prepare.add_argument("--jsonl", action="store_true")
@@ -150,6 +152,46 @@ def run(args: argparse.Namespace) -> int:
                     for field in ("id", "name", "version", "description")
                     if getattr(args, field) is not None
                 }
+                if args.icon is not None:
+                    from watcherobot.distribution.marketplace_icons import image_data_url
+                    from .contract import MAX_FIRMWARE_ICON_BYTES
+
+                    icon_path = Path(args.icon)
+                    if not icon_path.is_file():
+                        raise FirmwareError("Firmware icon file does not exist")
+                    with icon_path.open("rb") as stream:
+                        raw_icon = stream.read(MAX_FIRMWARE_ICON_BYTES + 1)
+                    encoded_icon = (
+                        image_data_url(raw_icon)
+                        if len(raw_icon) <= MAX_FIRMWARE_ICON_BYTES
+                        else None
+                    )
+                    if not encoded_icon:
+                        raise FirmwareError("Firmware icon must be a supported image up to 16 KiB")
+                    metadata["icon_data_url"] = encoded_icon
+                if args.cover is not None:
+                    from watcherobot.application.images import MAX_APPLICATION_IMAGE_BYTES
+                    from watcherobot.distribution.marketplace_icons import (
+                        cover_data_url,
+                        image_data_url,
+                    )
+                    from .contract import MAX_FIRMWARE_COVER_BYTES
+
+                    cover_path = Path(args.cover)
+                    if not cover_path.is_file():
+                        raise FirmwareError("Firmware cover file does not exist")
+                    with cover_path.open("rb") as stream:
+                        raw_cover = stream.read(MAX_APPLICATION_IMAGE_BYTES + 1)
+                    if len(raw_cover) > MAX_APPLICATION_IMAGE_BYTES:
+                        raise FirmwareError("Firmware cover exceeds 5 MiB")
+                    encoded_cover = (
+                        image_data_url(raw_cover)
+                        if len(raw_cover) <= MAX_FIRMWARE_COVER_BYTES
+                        else None
+                    ) or cover_data_url(raw_cover)
+                    if not encoded_cover:
+                        raise FirmwareError("Firmware cover must be a supported image up to 160 KiB")
+                    metadata["cover_data_url"] = encoded_cover
                 data = prepare_package(
                     args.source,
                     args.cache_root,

@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Protocol, cast
 
@@ -191,6 +192,8 @@ class GiteeGitTransport:
 class GiteeGitRepository:
     """Immutable per-commit disk cache shared by marketplace and installation."""
 
+    supports_marketplace_cache: bool = True
+
     def __init__(
         self, *, cache_root: Path | None = None, transport: GitTransport | None = None
     ) -> None:
@@ -202,6 +205,18 @@ class GiteeGitRepository:
     def _lock(self) -> FileLock:
         self.cache_root.mkdir(parents=True, exist_ok=True)
         return FileLock(str(self.cache_root / ".lock"), timeout=240)
+
+    def _entry_key(self, repo_id: str, commit: str) -> str:
+        return hashlib.sha256(repo_id.encode()).hexdigest()[:20] + "-" + commit
+
+    def _repo_lock(self, repo_id: str, commit: str) -> FileLock:
+        locks_dir = self.cache_root / ".locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        return FileLock(str(locks_dir / f"{self._entry_key(repo_id, commit)}.lock"), timeout=240)
+
+    def latest_catalog_commit(self, *, repo_id: str = CATALOG_REPO_ID) -> str:
+        _validate_reference(repo_id, "0" * 40, "apps/entry.json")
+        return self.transport.latest(repo_id)
 
     def read_public_catalog(
         self, *, repo_id: str = CATALOG_REPO_ID, path: str = CATALOG_PATH
@@ -215,24 +230,47 @@ class GiteeGitRepository:
     def read_public_catalog_directory(
         self, *, repo_id: str = CATALOG_REPO_ID, prefix: str = "apps/"
     ) -> CatalogDirectoryDocument:
+        document, _assets = self.read_public_catalog_directory_with_assets(
+            repo_id=repo_id, prefix=prefix, include_assets=False
+        )
+        return document
+
+    def read_public_catalog_directory_with_assets(
+        self,
+        *,
+        repo_id: str = CATALOG_REPO_ID,
+        prefix: str = "apps/",
+        include_assets: bool = True,
+    ) -> tuple[CatalogDirectoryDocument, dict[str, bytes]]:
         normalized_prefix = prefix.strip("/") + "/"
         _validate_reference(repo_id, "0" * 40, f"{normalized_prefix}entry.json")
         commit = self.transport.latest(repo_id)
         try:
-            with self._lock():
+            with self._repo_lock(repo_id, commit):
                 cached = self._ensure(repo_id, commit)
                 with Repo(str(cached / "repo")) as repo:
                     files = self._files(repo, repo_id, commit)
                     entries: list[tuple[str, bytes]] = []
+                    assets: dict[str, bytes] = {}
                     for rel_path, _mode, oid in files:
-                        if not rel_path.startswith(normalized_prefix) or not rel_path.endswith(".json"):
+                        if not rel_path.startswith(normalized_prefix):
                             continue
-                        blob = cast(Blob, repo[oid])
-                        if len(blob.data) > _MAX_FILE_BYTES:
-                            raise HubInvalidResponse("Gitee catalog entry exceeds size limit")
-                        entries.append((rel_path, bytes(blob.data)))
+                        if rel_path.endswith(".json"):
+                            blob = cast(Blob, repo[oid])
+                            if len(blob.data) > _MAX_FILE_BYTES:
+                                raise HubInvalidResponse("Gitee catalog entry exceeds size limit")
+                            entries.append((rel_path, bytes(blob.data)))
+                        elif (
+                            include_assets
+                            and "/assets/" in rel_path
+                            and PurePosixPath(rel_path).suffix.lower()
+                            in (_IMAGE_FILE_SUFFIXES | {".gif", ".svg"})
+                        ):
+                            blob = cast(Blob, repo[oid])
+                            if len(blob.data) <= _MAX_IMAGE_FILE_BYTES:
+                                assets[rel_path] = bytes(blob.data)
                     entries.sort(key=lambda item: item[0])
-                    return CatalogDirectoryDocument(commit=commit, files=tuple(entries))
+                    return CatalogDirectoryDocument(commit=commit, files=tuple(entries)), assets
         except Timeout:
             raise HubNetworkError("Gitee Git cache is busy; retry later") from None
         except OSError as exc:
@@ -241,26 +279,40 @@ class GiteeGitRepository:
             raise HubInvalidResponse("Gitee Git cache or source is invalid") from None
 
     def read_repository_file(self, *, repo_id: str, commit: str, path: str) -> bytes:
-        _validate_reference(repo_id, commit, path)
+        results = self.read_repository_files(repo_id=repo_id, commit=commit, paths=(path,))
+        if path not in results:
+            raise HubFileNotFound("Gitee source file was not found")
+        return results[path]
+
+    def read_repository_files(
+        self, *, repo_id: str, commit: str, paths: Sequence[str]
+    ) -> dict[str, bytes]:
+        unique_paths = list(dict.fromkeys(paths))
+        for path in unique_paths:
+            _validate_reference(repo_id, commit, path)
+        if not unique_paths:
+            return {}
         try:
-            with self._lock():
+            with self._repo_lock(repo_id, commit):
                 cached = self._ensure(repo_id, commit)
                 with Repo(str(cached / "repo")) as repo:
                     files = self._files(repo, repo_id, commit)
-                    item = next((entry for entry in files if entry[0] == path), None)
-                    if item is None:
-                        raise HubFileNotFound("Gitee source file was not found")
-                    blob = cast(Blob, repo[item[2]])
-                    limit = (
-                        _MAX_IMAGE_FILE_BYTES
-                        if PurePosixPath(path).suffix.lower() in _IMAGE_FILE_SUFFIXES
-                        else _MAX_FILE_BYTES
-                    )
-                    if len(blob.data) > limit:
-                        raise HubInvalidResponse(
-                            "Gitee file exceeds size limit"
+                    by_path = {entry[0]: entry[2] for entry in files}
+                    results: dict[str, bytes] = {}
+                    for path in unique_paths:
+                        oid = by_path.get(path)
+                        if oid is None:
+                            continue
+                        blob = cast(Blob, repo[oid])
+                        limit = (
+                            _MAX_IMAGE_FILE_BYTES
+                            if PurePosixPath(path).suffix.lower() in _IMAGE_FILE_SUFFIXES
+                            else _MAX_FILE_BYTES
                         )
-                    return bytes(blob.data)
+                        if len(blob.data) > limit:
+                            raise HubInvalidResponse("Gitee file exceeds size limit")
+                        results[path] = bytes(blob.data)
+                    return results
         except Timeout:
             raise HubNetworkError("Gitee Git cache is busy; retry later") from None
         except OSError as exc:
@@ -293,7 +345,7 @@ class GiteeGitRepository:
         if target.is_symlink() or not target.is_dir() or any(target.iterdir()):
             raise HubInvalidResponse("Snapshot target must be an empty directory")
         try:
-            with self._lock():
+            with self._repo_lock(repo_id, commit):
                 cached = self._ensure(repo_id, commit)
                 with Repo(str(cached / "repo")) as repo:
                     files = self._files(repo, repo_id, commit)
@@ -327,7 +379,7 @@ class GiteeGitRepository:
         return RepositoryRevision(commit, f"https://gitee.com/{repo_id}/tree/{commit}")
 
     def _ensure(self, repo_id: str, commit: str) -> Path:
-        key = hashlib.sha256(repo_id.encode()).hexdigest()[:20] + "-" + commit
+        key = self._entry_key(repo_id, commit)
         dest = self.cache_root / key
         if dest.is_dir():
             try:
@@ -340,11 +392,7 @@ class GiteeGitRepository:
                 return dest
             except (OSError, ValueError, KeyError, HubError):
                 shutil.rmtree(dest)
-        # Only this process owns the global lock; abandoned staging is safe to remove.
-        for abandoned in self.cache_root.glob(".fetch-*"):
-            if abandoned.is_dir():
-                shutil.rmtree(abandoned)
-        staging = Path(tempfile.mkdtemp(prefix=".fetch-", dir=self.cache_root))
+        staging = Path(tempfile.mkdtemp(prefix=f".fetch-{key}-", dir=self.cache_root))
         try:
             with Repo.init_bare(str(staging / "repo"), mkdir=True) as repo:
                 try:
@@ -371,17 +419,26 @@ class GiteeGitRepository:
                 shutil.rmtree(staging)
 
     def _prune(self, keep: Path) -> None:
-        entries = [
-            p
-            for p in self.cache_root.iterdir()
-            if p.is_dir() and not p.name.startswith(".")
-        ]
-        entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        total = 0
-        for entry in [keep] + [p for p in entries if p != keep]:
-            total += sum(p.stat().st_size for p in entry.rglob("*") if p.is_file())
-            if total > _MAX_CACHE_BYTES and entry != keep:
-                shutil.rmtree(entry)
+        try:
+            with FileLock(str(self.cache_root / ".prune.lock"), timeout=2):
+                entries = [
+                    p
+                    for p in self.cache_root.iterdir()
+                    if p.is_dir() and not p.name.startswith(".")
+                ]
+                entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                total = 0
+                for entry in [keep] + [p for p in entries if p != keep]:
+                    try:
+                        total += sum(
+                            p.stat().st_size for p in entry.rglob("*") if p.is_file()
+                        )
+                        if total > _MAX_CACHE_BYTES and entry != keep:
+                            shutil.rmtree(entry, ignore_errors=True)
+                    except OSError:
+                        continue
+        except Timeout:
+            pass
 
     @staticmethod
     def _files(repo: Repo, repo_id: str, commit: str) -> list[tuple[str, int, bytes]]:

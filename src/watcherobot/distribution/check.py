@@ -13,6 +13,7 @@ from watcherobot.runtime.daemon.application.manifest import (
 from watcherobot.firmware.contract import FirmwareRequirement
 
 from .source_files import collect_application_source_files
+from .marketplace_icons import validate_application_icon_bytes
 
 
 @dataclass(frozen=True)
@@ -69,8 +70,18 @@ def check_application(
         daemon=daemon,
     )
     selected = collect_application_source_files(application_dir)
+    selected_paths = {path.as_posix() for path in selected}
+    if manifest.icon and manifest.icon not in selected_paths:
+        raise ApplicationManifestError(
+            f"icon is excluded from publishable files: {manifest.icon}"
+        )
+    if manifest.icon:
+        icon_bytes = (Path(application_dir).resolve() / manifest.icon).read_bytes()
+        if not validate_application_icon_bytes(icon_bytes):
+            raise ApplicationManifestError(
+                f"icon must be a valid supported image up to 5 MiB: {manifest.icon}"
+            )
     if manifest.images:
-        selected_paths = {path.as_posix() for path in selected}
         for image in manifest.images:
             if image not in selected_paths:
                 raise ApplicationManifestError(

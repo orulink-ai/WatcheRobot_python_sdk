@@ -574,6 +574,14 @@ def test_publish_prepares_wrapped_build_before_authentication(
     from tests.distribution.test_firmware_preparation import build
 
     source = build(tmp_path / "build")
+    (source / "firmware.json").write_text(
+        json.dumps(
+            {
+                "icon_data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU9sAAAAASUVORK5CYII=",
+                "cover_data_url": "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+            }
+        )
+    )
     if invalid_offset:
         args_path = source / "flasher_args.json"
         args = json.loads(args_path.read_text())

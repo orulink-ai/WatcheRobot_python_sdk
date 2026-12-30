@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import struct
@@ -35,6 +36,16 @@ def valid_image():
     return data + hashlib.sha256(data).digest()
 
 
+SAMPLE_FIRMWARE_ICON_DATA_URL = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU9sAAAAASUVORK5CYII="
+)
+SAMPLE_FIRMWARE_COVER_DATA_URL = (
+    "data:image/webp;base64,"
+    "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+)
+
+
 def package(
     path,
     *,
@@ -44,6 +55,7 @@ def package(
     image=None,
     layout=None,
     table_offset=0x8000,
+    include_visuals=True,
 ):
     image = valid_image() if image is None else image
     files = {
@@ -76,6 +88,9 @@ def package(
             for o, n in segments
         ],
     }
+    if full and include_visuals:
+        manifest["icon_data_url"] = SAMPLE_FIRMWARE_ICON_DATA_URL
+        manifest["cover_data_url"] = SAMPLE_FIRMWARE_COVER_DATA_URL
     with ZipFile(path, "w") as z:
         z.writestr("firmware.json", json.dumps(manifest))
         z.writestr(
@@ -168,6 +183,8 @@ def release_artifact(tmp_path, *, full=False):
             hashlib.sha256(data).hexdigest(),
             False,
             "versions/1.0.0/firmware.zip",
+            icon_path="versions/1.0.0/icon.png" if full else "",
+            cover_path="versions/1.0.0/cover.webp" if full else "",
         ),
         data,
     )

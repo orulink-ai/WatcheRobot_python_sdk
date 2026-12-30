@@ -22,6 +22,7 @@ from .catalog_submission import (
 )
 from .check import ApplicationCheckResult, check_application
 from .events import ErrorCode, EventSink, ProgressEvent
+from .marketplace_icons import validate_application_icon_bytes
 from .providers import get_provider
 from .ports import (
     CredentialStore,
@@ -43,6 +44,7 @@ _SUBMIT_REQUIRED_METADATA = (
     "description",
     "author",
     "supported_host_platforms",
+    "icon",
     "images",
 )
 
@@ -216,20 +218,25 @@ def submit_application(
             "current project or check out the matching source before submitting",
             details=source_details,
         )
-    if remote_application.icon:
-        try:
-            publish_hub.read_repository_file(
-                token,
-                repo_id=repo_id,
-                commit=revision.commit,
-                path=remote_application.icon,
-            )
-        except HubError as exc:
-            raise _remote_error(
-                "Unable to read the Application icon from the published commit",
-                exc,
-                details=source_details,
-            )
+    try:
+        icon_data = publish_hub.read_repository_file(
+            token,
+            repo_id=repo_id,
+            commit=revision.commit,
+            path=remote_application.icon,
+        )
+    except HubError as exc:
+        raise _remote_error(
+            "Unable to read the Application icon from the published commit",
+            exc,
+            details=source_details,
+        )
+    if not validate_application_icon_bytes(icon_data):
+        raise SubmitError(
+            ErrorCode.APP_MANIFEST_INVALID,
+            f"Published icon '{remote_application.icon}' must be a valid supported image up to 5 MiB",
+            details=source_details,
+        )
     for image_path in remote_application.images:
         try:
             image_data = publish_hub.read_repository_file(
@@ -445,12 +452,9 @@ def _catalog_pull_request_description(
 ) -> str:
     raw_segment = "resolve" if provider == "huggingface" else "raw"
     repo_base = get_provider(provider).repository_url(repo_id)
-    icon_preview = ""
-    icon_value = "Default WatcherRobot icon"
-    if application.icon:
-        icon_url = f"{repo_base}/{raw_segment}/{commit}/{quote(application.icon, safe='/')}"
-        icon_preview = f"![Application icon]({icon_url})\n\n"
-        icon_value = f"`{_markdown_table_text(application.icon)}`"
+    icon_url = f"{repo_base}/{raw_segment}/{commit}/{quote(application.icon, safe='/')}"
+    icon_preview = f"![Application icon]({icon_url})\n\n"
+    icon_value = f"`{_markdown_table_text(application.icon)}`"
     images_value = (
         ", ".join(f"`{_markdown_table_text(path)}`" for path in application.images)
         or "None"

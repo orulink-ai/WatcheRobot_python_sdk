@@ -104,11 +104,7 @@ def test_parse_catalog_directory_supports_external_cover_path_and_rejects_inline
         parse_catalog_directory(inline_files, provider="gitee")
 
 
-def test_firmware_catalog_operation_deduplicates_default_visual_templates(tmp_path, monkeypatch) -> None:
-    from watcherobot.distribution.visual_templates import (
-        default_firmware_cover_data_url,
-        default_firmware_icon_data_url,
-    )
+def test_firmware_catalog_operation_does_not_inject_visual_templates(tmp_path, monkeypatch) -> None:
     from watcherobot.firmware import operations
 
     snake = FirmwareRelease(
@@ -150,14 +146,9 @@ def test_firmware_catalog_operation_deduplicates_default_visual_templates(tmp_pa
     )
     firmwares = result["firmwares"]
     assert len(firmwares) == 2
-    assert firmwares[0]["visual_template_category"] == "games"
+    assert "visual_template_category" not in firmwares[0]
     assert firmwares[0]["icon_data_url"] == ""
     assert firmwares[0]["cover_data_url"] == ""
-    assert firmwares[1]["visual_template_category"] == "games"
+    assert "visual_template_category" not in firmwares[1]
     assert firmwares[1]["cover_data_url"] == VALID_COVER_DATA_URL
-    assert result["visual_templates"] == {
-        "games": {
-            "firmware_icon_data_url": default_firmware_icon_data_url("games"),
-            "firmware_cover_data_url": default_firmware_cover_data_url("games"),
-        }
-    }
+    assert "visual_templates" not in result

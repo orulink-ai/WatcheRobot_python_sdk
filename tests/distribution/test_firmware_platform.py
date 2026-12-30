@@ -46,7 +46,13 @@ def test_hf_firmware_is_append_only_dataset_not_application_space(tmp_path):
     assert release.commit == "b" * 40
     assert all(call[1]["repo_type"] == "dataset" for call in api.calls)
     commit = next(call[1] for call in api.calls if call[0] == "commit")
-    assert len(commit["operations"]) == 2
+    assert len(commit["operations"]) == 4
+    assert {op.path_in_repo for op in commit["operations"]} == {
+        "versions/1.0.0/firmware.zip",
+        "versions/1.0.0/release.json",
+        "versions/1.0.0/icon.png",
+        "versions/1.0.0/cover.webp",
+    }
     assert commit["parent_commit"] == "a" * 40
     assert all(type(op).__name__ == "CommitOperationAdd" for op in commit["operations"])
 
@@ -386,8 +392,10 @@ def test_direct_publish_preserves_custom_build_layout(
     args["flash_files"]["0x30000"] = args["flash_files"].pop("0x20000")
     args_path.write_text(json.dumps(args))
     icon = "data:image/png;base64,iVBORw0KGgo="
+    cover = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
     (source / "firmware.json").write_text(json.dumps({
         "description": "Firmware for the demo unit", "icon_data_url": icon,
+        "cover_data_url": cover,
         "inference_model": "face-detection-v2",
     }))
     raw = tmp_path / "官方构建.zip"
