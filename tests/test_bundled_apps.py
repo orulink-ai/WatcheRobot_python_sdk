@@ -170,6 +170,8 @@ def test_modified_cache_is_not_overwritten(tmp_path):
 def test_catalog_covers_runtime_resources_without_development_data():
     import json
 
+    from tests.application.test_rtc_disabled import EXCLUDED_RTC_BUNDLED_FILES
+
     package = Path(bundled_apps.__file__).parent
     catalog = json.loads((package / 'bundled-apps.json').read_text(encoding='utf-8'))
     assert set(catalog) == set(bundled_apps.DEMO_NAMES)
@@ -179,6 +181,8 @@ def test_catalog_covers_runtime_resources_without_development_data():
         expected = {'app.py', 'service.py', 'app.json', 'README.md', 'icon.svg'}
         for directory in ('web', 'assets', 'firmware'):
             expected.update(p.relative_to(root).as_posix() for p in (root / directory).rglob('*') if p.is_file())
+        if spec['directory'] == 'sdk_media_lab':
+            expected -= EXCLUDED_RTC_BUNDLED_FILES
         if spec['directory'] == 'expression_lab':
             expected.add('KUROBLOB_AI_LICENSE.txt')
         assert selected == expected

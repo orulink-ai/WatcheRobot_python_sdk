@@ -1,10 +1,11 @@
-import { evaluateRtcAudioHealth, formatRtcPlaybackLevel } from "./rtc-audio-health.mjs";
-import { createConnectionRecovery } from "./rtc-connection-recovery.mjs";
-import { createRtcNoisePlayback, microphoneProcessingStatus } from "./rtc-noise-playback.mjs";
-import { recordRtcAudioDiagnostic, selectDiagnosticDeviceStats } from "./rtc-audio-diagnostic.mjs";
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// import { evaluateRtcAudioHealth, formatRtcPlaybackLevel } from "./rtc-audio-health.mjs";
+// import { createConnectionRecovery } from "./rtc-connection-recovery.mjs";
+// import { createRtcNoisePlayback, microphoneProcessingStatus } from "./rtc-noise-playback.mjs";
+// import { recordRtcAudioDiagnostic, selectDiagnosticDeviceStats } from "./rtc-audio-diagnostic.mjs";
 import { detectionLabel, testBenchModels, createPreviewLifecycle } from "./model-preview.mjs";
 import { createDisplayAudit } from "./display-audit.mjs";
-import { createMjpegTransport } from "./mjpeg-transport.mjs";
+// import { createMjpegTransport } from "./mjpeg-transport.mjs";
 let displayAudit = createDisplayAudit();
 let displayAuditPublishedAt = 0;
 let faceRequestPending = false;
@@ -24,12 +25,13 @@ import {
   createAnimationShuffleBag,
   normalizeAnimationCatalog,
 } from "./animation-random.mjs";
-import {
-  calculateRoundTripUs,
-  configureLowLatencyAudioReceivers,
-  selectMediaRoundTripUs,
-  sampleAudioJitterBuffer,
-} from "./rtc-audio-latency.mjs";
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// import {
+//   calculateRoundTripUs,
+//   configureLowLatencyAudioReceivers,
+//   selectMediaRoundTripUs,
+//   sampleAudioJitterBuffer,
+// } from "./rtc-audio-latency.mjs";
 import {
   evaluateResourceLifecycle,
   readAnimationResidency,
@@ -45,34 +47,35 @@ import {
   rtcTransportPlan,
   rtcModeHasVideo,
 } from "./media-resource-policy.mjs";
-import {
-  createVideoCongestionFeedback,
-  deviceVideoCongestionLevel,
-  updateVideoCongestionFeedback,
-} from "./video-feedback.mjs";
-import {
-  admitVideoFrame,
-  finishVideoFrameDecode,
-  takePendingVideoFrame,
-} from "./video-frame-queue.mjs";
-import {
-  acceptMjpegTransportPacket,
-  createMjpegChunkReassembler,
-} from "./mjpeg-chunk-reassembly.mjs";
-import { createRtcMicrophoneConstraints } from "./rtc-audio-capture.mjs";
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// import {
+//   createVideoCongestionFeedback,
+//   deviceVideoCongestionLevel,
+//   updateVideoCongestionFeedback,
+// } from "./video-feedback.mjs";
+// import {
+//   admitVideoFrame,
+//   finishVideoFrameDecode,
+//   takePendingVideoFrame,
+// } from "./video-frame-queue.mjs";
+// import {
+//   acceptMjpegTransportPacket,
+//   createMjpegChunkReassembler,
+// } from "./mjpeg-chunk-reassembly.mjs";
+// import { createRtcMicrophoneConstraints } from "./rtc-audio-capture.mjs";
 import { initializeI18n, translateText } from "./i18n.mjs";
-import {
-  appendSceneSample,
-  audioDropCounters,
-  combinedSceneAvailability,
-  createSceneSample,
-  createScenePageLifecycle,
-  createCombinedSceneLifecycle,
-  evaluateProceduralRender,
-  sceneRecordingLabel,
-  summarizeSceneSamples,
-} from "./combined-scene.mjs";
-const scenePageLifecycle = createScenePageLifecycle();
+// import {
+//   appendSceneSample,
+//   audioDropCounters,
+//   combinedSceneAvailability,
+//   createSceneSample,
+//   createScenePageLifecycle,
+//   createCombinedSceneLifecycle,
+//   evaluateProceduralRender,
+//   sceneRecordingLabel,
+//   summarizeSceneSamples,
+// } from "./combined-scene.mjs";
+// const scenePageLifecycle = createScenePageLifecycle();
 
 const i18n = initializeI18n({
   defaultLocale: "en-US",
@@ -142,8 +145,11 @@ const state = {
     audioLatency: { sampleValid: false, actualMs: 0, targetMs: 0, minimumMs: 0 },
     feedbackReceivedFrames: 0,
     feedbackDroppedFrames: 0,
-    videoCongestionFeedback: createVideoCongestionFeedback(),
-    mjpegChunkReassembler: createMjpegChunkReassembler(),
+    // Temporarily disabled pending future RTC/WebRTC optimization:
+    // videoCongestionFeedback: createVideoCongestionFeedback(),
+    // mjpegChunkReassembler: createMjpegChunkReassembler(),
+    videoCongestionFeedback: null,
+    mjpegChunkReassembler: null,
     teardownInProgress: false,
   },
 };
@@ -336,25 +342,26 @@ const elements = {
   footerClock: document.querySelector("#footerClock"),
 };
 
-const sceneRtcRequestPrefix = crypto.randomUUID();
-const sceneRtcRequestId = owner => owner == null ? null : `${sceneRtcRequestPrefix}:${owner}`;
-const combinedScene = createCombinedSceneLifecycle({
-  isProceduralRunning: () => state.status?.procedural?.state === "running",
-  startProcedural: owner => proceduralAction("start", sceneRtcRequestId(owner)),
-  stopProcedural: owner => proceduralAction("stop", sceneRtcRequestId(owner)),
-  startAudio: async (owner) => {
-    state.scene.audioResultActive = true;
-    const started = await startRtcAudio(sceneRtcRequestId(owner));
-    if (!started) throw new Error(translateText(elements.rtcAudioResult.textContent) || "Full-duplex call did not start");
-    return true;
-  },
-  stopAudio: async (owner) => {
-    const retainedSceneRequest = state.rtc.requestId?.startsWith(`${sceneRtcRequestPrefix}:`) ? state.rtc.requestId : null;
-    const requestId = sceneRtcRequestId(owner) || retainedSceneRequest;
-    if (requestId && await stopRtcSession(requestId) === false) throw new Error("RTC stop is unconfirmed; retry End Scene");
-  },
-  onChange: () => { if (state.status) updateCombinedScene(state.status); },
-});
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// const sceneRtcRequestPrefix = crypto.randomUUID();
+// const sceneRtcRequestId = owner => owner == null ? null : `${sceneRtcRequestPrefix}:${owner}`;
+// const combinedScene = createCombinedSceneLifecycle({
+//   isProceduralRunning: () => state.status?.procedural?.state === "running",
+//   startProcedural: owner => proceduralAction("start", sceneRtcRequestId(owner)),
+//   stopProcedural: owner => proceduralAction("stop", sceneRtcRequestId(owner)),
+//   startAudio: async (owner) => {
+//     state.scene.audioResultActive = true;
+//     const started = await startRtcAudio(sceneRtcRequestId(owner));
+//     if (!started) throw new Error(translateText(elements.rtcAudioResult.textContent) || "Full-duplex call did not start");
+//     return true;
+//   },
+//   stopAudio: async (owner) => {
+//     const retainedSceneRequest = state.rtc.requestId?.startsWith(`${sceneRtcRequestPrefix}:`) ? state.rtc.requestId : null;
+//     const requestId = sceneRtcRequestId(owner) || retainedSceneRequest;
+//     if (requestId && await stopRtcSession(requestId) === false) throw new Error("RTC stop is unconfirmed; retry End Scene");
+//   },
+//   onChange: () => { if (state.status) updateCombinedScene(state.status); },
+// });
 
 const actionLabels = {
   play_audio: "Speaker Playback",
@@ -874,7 +881,8 @@ function renderStatus(status) {
   elements.capabilityCount.textContent = String(status.capabilities.length).padStart(2, "0");
   elements.lastSync.textContent = new Date().toLocaleTimeString([], { hour12: false });
   updateResourceMonitor(status);
-  updateCombinedScene(status);
+  // Temporarily disabled pending future RTC/WebRTC optimization:
+  // updateCombinedScene(status);
   updateAnimationConfirmation(status);
   const owners = status.resource_owners || {};
   const localActions = [...state.localResources];
@@ -928,26 +936,27 @@ function renderStatus(status) {
     rtcActive,
     rtcMode: activeRtcMode,
   });
-  const liveAvailable = status.connected && hasCapability("rtc.video.mjpeg.v1");
-  const liveActive = rtcModeHasVideo(activeRtcMode);
-  const rtcAudioAvailable = status.connected && hasCapability("rtc.audio.full_duplex.v1");
-  const rtcAudioActive = rtcModeHasAudio(activeRtcMode);
-  elements.liveVideoPanel.dataset.available = String(liveAvailable);
-  elements.liveVideoCapability.textContent = !status.connected
-    ? "Device Offline"
-    : liveAvailable ? "Ready" : "New Firmware Required";
-  elements.startLiveVideoButton.disabled = !availability.startRtcVideo || !liveAvailable || state.rtc.teardownInProgress;
-  elements.stopLiveVideoButton.disabled = !availability.stopRtc || !liveActive;
-  elements.rtcAudioPanel.dataset.available = String(rtcAudioAvailable);
-  elements.rtcAudioCapability.textContent = !status.connected
-    ? "Device Offline"
-    : rtcAudioAvailable ? "Ready" : "New Firmware Required";
-  elements.startRtcAudioButton.disabled = !availability.startRtcAudio || !rtcAudioAvailable || state.rtc.teardownInProgress;
-  elements.startRtcAvButton.disabled = !availability.startRtcAv || !liveAvailable || !rtcAudioAvailable
-    || state.rtc.teardownInProgress;
-  elements.stopRtcAudioButton.disabled = !availability.stopRtc || !rtcAudioActive;
-  updateLiveVideoHealth();
-  updateRtcAudioHealth();
+  // Temporarily disabled pending future RTC/WebRTC optimization:
+  // const liveAvailable = status.connected && hasCapability("rtc.video.mjpeg.v1");
+  // const liveActive = rtcModeHasVideo(activeRtcMode);
+  // const rtcAudioAvailable = status.connected && hasCapability("rtc.audio.full_duplex.v1");
+  // const rtcAudioActive = rtcModeHasAudio(activeRtcMode);
+  // elements.liveVideoPanel.dataset.available = String(liveAvailable);
+  // elements.liveVideoCapability.textContent = !status.connected
+  //   ? "Device Offline"
+  //   : liveAvailable ? "Ready" : "New Firmware Required";
+  // elements.startLiveVideoButton.disabled = !availability.startRtcVideo || !liveAvailable || state.rtc.teardownInProgress;
+  // elements.stopLiveVideoButton.disabled = !availability.stopRtc || !liveActive;
+  // elements.rtcAudioPanel.dataset.available = String(rtcAudioAvailable);
+  // elements.rtcAudioCapability.textContent = !status.connected
+  //   ? "Device Offline"
+  //   : rtcAudioAvailable ? "Ready" : "New Firmware Required";
+  // elements.startRtcAudioButton.disabled = !availability.startRtcAudio || !rtcAudioAvailable || state.rtc.teardownInProgress;
+  // elements.startRtcAvButton.disabled = !availability.startRtcAv || !liveAvailable || !rtcAudioAvailable
+  //   || state.rtc.teardownInProgress;
+  // elements.stopRtcAudioButton.disabled = !availability.stopRtc || !rtcAudioActive;
+  // updateLiveVideoHealth();
+  // updateRtcAudioHealth();
   elements.playAudioButton.disabled = !availability.speaker || !hasCapability("audio.stream");
   elements.stopAudioButton.disabled = !status.connected || !hasCapability("audio.stream");
   elements.capturePhotoButton.disabled = !availability.camera || !hasCapability("camera.capture");
@@ -1173,9 +1182,11 @@ function showPhoto(url) {
   elements.cameraEmpty.hidden = true;
   elements.downloadPhoto.href = url;
   elements.downloadPhoto.hidden = false;
-  elements.scenePhotoPreview.src = url;
-  elements.scenePhotoPreview.hidden = false;
-  elements.scenePhotoEmpty.hidden = true;
+  if (elements.scenePhotoPreview && elements.scenePhotoEmpty) {
+    elements.scenePhotoPreview.src = url;
+    elements.scenePhotoPreview.hidden = false;
+    elements.scenePhotoEmpty.hidden = true;
+  }
 }
 
 async function showRecording(url, redraw = true) {
@@ -1256,8 +1267,11 @@ function resetLiveVideoMetrics() {
     mediaRttUs: 0,
     feedbackReceivedFrames: 0,
     feedbackDroppedFrames: 0,
-    videoCongestionFeedback: createVideoCongestionFeedback(),
-    mjpegChunkReassembler: createMjpegChunkReassembler(),
+    // Temporarily disabled pending future RTC/WebRTC optimization:
+    // videoCongestionFeedback: createVideoCongestionFeedback(),
+    // mjpegChunkReassembler: createMjpegChunkReassembler(),
+    videoCongestionFeedback: null,
+    mjpegChunkReassembler: null,
   });
   elements.liveVideoFps.textContent = "0.0 FPS";
   elements.liveVideoResolution.textContent = "—";
@@ -2454,20 +2468,23 @@ async function playAudio() {
 
 async function capturePhoto({ scene = false } = {}) {
   if (scene) state.scene.audioResultActive = false;
-  const controls = combinedSceneAvailability(state.status, {
-    rtcMode: state.rtc.mode, localResources: state.localResources,
-  });
+  // Temporarily disabled pending future RTC/WebRTC optimization:
+  // const controls = combinedSceneAvailability(state.status, {
+  //   rtcMode: state.rtc.mode, localResources: state.localResources,
+  // });
   const payload = await runAction({
     path: "/api/actions/capture-photo",
     result: scene ? elements.sceneResult : elements.cameraResult,
     pending: "Requesting JPEG frame…",
     complete: (value) => `Photo received · ${formatBytes(value.bytes)}`,
     station: document.querySelector(".station-camera"),
-    resources: controls.photoResources,
+    resources: ["camera"],
   });
   if (payload) {
     showPhoto(payload.artifact_url);
-    elements.scenePhotoCaption.textContent = `Photo received · ${formatBytes(payload.bytes)}`;
+    if (elements.scenePhotoCaption) {
+      elements.scenePhotoCaption.textContent = `Photo received · ${formatBytes(payload.bytes)}`;
+    }
   }
   return payload;
 }
@@ -2678,18 +2695,19 @@ document.querySelectorAll("[data-motion-preset]").forEach((button) => {
     updateMotionPreview();
   });
 });
-elements.startProceduralButton.addEventListener("click", () => { proceduralAction("start").catch(() => {}); });
-elements.rtcNoiseEnabled.addEventListener("change", updateRtcNoiseOptions);
-elements.recordRtcDiagnostic.addEventListener("click", recordRtcDiagnostic);
-elements.rtcNoiseStrength.addEventListener("input", updateRtcNoiseOptions);
-elements.rtcRemoteAudio.addEventListener("play", () => { state.rtc.noisePlayback?.resume().catch(() => {}); });
-elements.stopProceduralButton.addEventListener("click", () => { proceduralAction("stop", null).catch(() => {}); });
-elements.startSceneAudioButton.addEventListener("click", startCombinedScene);
-elements.stopSceneAudioButton.addEventListener("click", endCombinedScene);
-elements.captureScenePhotoButton.addEventListener("click", () => { capturePhoto({ scene: true }).catch(() => {}); });
-elements.startSceneRecordingButton.addEventListener("click", () => { sceneRecordingAction("start"); });
-elements.stopSceneRecordingButton.addEventListener("click", () => { sceneRecordingAction("stop"); });
-elements.exportSceneReportButton.addEventListener("click", exportSceneReport);
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// elements.startProceduralButton.addEventListener("click", () => { proceduralAction("start").catch(() => {}); });
+// elements.rtcNoiseEnabled.addEventListener("change", updateRtcNoiseOptions);
+// elements.recordRtcDiagnostic.addEventListener("click", recordRtcDiagnostic);
+// elements.rtcNoiseStrength.addEventListener("input", updateRtcNoiseOptions);
+// elements.rtcRemoteAudio.addEventListener("play", () => { state.rtc.noisePlayback?.resume().catch(() => {}); });
+// elements.stopProceduralButton.addEventListener("click", () => { proceduralAction("stop", null).catch(() => {}); });
+// elements.startSceneAudioButton.addEventListener("click", startCombinedScene);
+// elements.stopSceneAudioButton.addEventListener("click", endCombinedScene);
+// elements.captureScenePhotoButton.addEventListener("click", () => { capturePhoto({ scene: true }).catch(() => {}); });
+// elements.startSceneRecordingButton.addEventListener("click", () => { sceneRecordingAction("start"); });
+// elements.stopSceneRecordingButton.addEventListener("click", () => { sceneRecordingAction("stop"); });
+// elements.exportSceneReportButton.addEventListener("click", exportSceneReport);
 elements.applyMotionButton.addEventListener("click", () => { applyMotion().catch(() => {}); });
 elements.stopMotionButton.addEventListener("click", () => { stopMotion().catch(() => {}); });
 elements.lightColor.addEventListener("input", updateLightPreview);
@@ -2825,11 +2843,12 @@ setInterval(async () => {
     faceFramePending = false;
   }
 }, 150);
-elements.startLiveVideoButton.addEventListener("click", () => { startLiveVideo(); });
-elements.stopLiveVideoButton.addEventListener("click", () => { stopRtcSession(); });
-elements.startRtcAudioButton.addEventListener("click", () => { startRtcAudio(); });
-elements.startRtcAvButton.addEventListener("click", () => { startRtcSession("av"); });
-elements.stopRtcAudioButton.addEventListener("click", () => { stopRtcSession(); });
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// elements.startLiveVideoButton.addEventListener("click", () => { startLiveVideo(); });
+// elements.stopLiveVideoButton.addEventListener("click", () => { stopRtcSession(); });
+// elements.startRtcAudioButton.addEventListener("click", () => { startRtcAudio(); });
+// elements.startRtcAvButton.addEventListener("click", () => { startRtcSession("av"); });
+// elements.stopRtcAudioButton.addEventListener("click", () => { stopRtcSession(); });
 elements.recordMicrophoneButton.addEventListener("click", () => { recordMicrophone().catch(() => {}); });
 elements.runAllButton.addEventListener("click", runAll);
 elements.recordDuration.addEventListener("input", () => { elements.durationValue.textContent = elements.recordDuration.value; });
@@ -2840,37 +2859,40 @@ document.querySelector("#clearVisualLog").addEventListener("click", () => {
 
 setInterval(() => {
   elements.footerClock.textContent = new Date().toLocaleTimeString([], { hour12: false });
-  if (state.rtc.lastFrameAt > 0 && state.rtc.mode) {
-    elements.liveVideoCanvas.dataset.displayAudit = JSON.stringify(displayAudit.snapshot(performance.now()));
-    const age = Math.max(0, Math.round(performance.now() - state.rtc.lastFrameAt));
-    elements.liveVideoFrameAge.textContent = `${age} MS AGO`;
-    elements.liveVideoFps.textContent = `${currentDisplayFps().toFixed(1)} FPS`;
-  }
+  // Temporarily disabled pending future RTC/WebRTC optimization:
+  // if (state.rtc.lastFrameAt > 0 && state.rtc.mode) {
+  //   elements.liveVideoCanvas.dataset.displayAudit = JSON.stringify(displayAudit.snapshot(performance.now()));
+  //   const age = Math.max(0, Math.round(performance.now() - state.rtc.lastFrameAt));
+  //   elements.liveVideoFrameAge.textContent = `${age} MS AGO`;
+  //   elements.liveVideoFps.textContent = `${currentDisplayFps().toFixed(1)} FPS`;
+  // }
 }, 1000);
 window.addEventListener("pagehide", () => {
   state.scene.operationGeneration++;
-  combinedScene.cancelForPageExit();
   stopRandomAnimation({ quiet: true });
   window.clearTimeout(state.animation.prefetchDebounceTimer);
-  if (scenePageLifecycle.close(state.status?.procedural?.state) && state.scene.proceduralRequestId) {
-    navigator.sendBeacon("/api/controls/procedural/stop", new Blob([
-      JSON.stringify({ request_id: state.scene.proceduralRequestId }),
-    ], { type: "application/json" }));
-  }
-  const mode = resolveRtcMode(
-    state.rtc.mode,
-    state.status?.rtc?.mode,
-    state.status?.resource_owners?.media,
-    state.status?.rtc?.active === true,
-  );
-  const requestId = state.rtc.requestId;
-  if (!requestId) return;
-  navigator.sendBeacon(rtcEndpoint("stop", mode), new Blob([JSON.stringify({ request_id: requestId })], { type: "application/json" }));
-  cleanupRtcSession();
+  // Temporarily disabled pending future RTC/WebRTC optimization:
+  // combinedScene.cancelForPageExit();
+  // if (scenePageLifecycle.close(state.status?.procedural?.state) && state.scene.proceduralRequestId) {
+  //   navigator.sendBeacon("/api/controls/procedural/stop", new Blob([
+  //     JSON.stringify({ request_id: state.scene.proceduralRequestId }),
+  //   ], { type: "application/json" }));
+  // }
+  // const mode = resolveRtcMode(
+  //   state.rtc.mode,
+  //   state.status?.rtc?.mode,
+  //   state.status?.resource_owners?.media,
+  //   state.status?.rtc?.active === true,
+  // );
+  // const requestId = state.rtc.requestId;
+  // if (!requestId) return;
+  // navigator.sendBeacon(rtcEndpoint("stop", mode), new Blob([JSON.stringify({ request_id: requestId })], { type: "application/json" }));
+  // cleanupRtcSession();
 });
-window.addEventListener("pageshow", (event) => {
-  if (event.persisted) restoreRtcPageSession().catch(error => notify(error.message, "error"));
-});
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// window.addEventListener("pageshow", (event) => {
+//   if (event.persisted) restoreRtcPageSession().catch(error => notify(error.message, "error"));
+// });
 
 async function restoreRtcPageSession() {
   scenePageLifecycle.reopen();
@@ -2937,6 +2959,7 @@ setInterval(async () => {
   } finally { modelPreviewPending = false; }
 }, 200);
 
-if (new URLSearchParams(window.location.search).get('rtc_echo_probe') === '1') {
-  import('./rtc-echo-probe.mjs').then(({ mountEchoProbe }) => mountEchoProbe());
-}
+// Temporarily disabled pending future RTC/WebRTC optimization:
+// if (new URLSearchParams(window.location.search).get('rtc_echo_probe') === '1') {
+//   import('./rtc-echo-probe.mjs').then(({ mountEchoProbe }) => mountEchoProbe());
+// }
