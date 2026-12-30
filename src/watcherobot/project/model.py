@@ -8,8 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from watcherobot.distribution.marketplace_icons import image_data_url
-from watcherobot.firmware.contract import MAX_FIRMWARE_ICON_BYTES, firmware_id, version
+from watcherobot.application.images import MAX_APPLICATION_IMAGE_BYTES
+from watcherobot.distribution.marketplace_icons import cover_data_url, image_data_url
+from watcherobot.firmware.contract import (
+    MAX_FIRMWARE_COVER_BYTES,
+    MAX_FIRMWARE_ICON_BYTES,
+    firmware_id,
+    version,
+)
 from watcherobot.runtime.daemon.application.manifest import (
     ApplicationManifest,
     ApplicationManifestError,
@@ -136,7 +142,7 @@ def load_project(directory: Path) -> DevelopmentProject:
     build_directory = None
     if firmware is not None:
         raw = read_document(firmware / FIRMWARE_MANIFEST)
-        if set(raw) - {"id", "name", "version", "description", "build_path", "inference_model", "icon"}:
+        if set(raw) - {"id", "name", "version", "description", "build_path", "inference_model", "icon", "cover"}:
             raise ProjectError("Unsupported firmware metadata fields")
         if any(
             not isinstance(raw.get(key), str) or not raw[key].strip()
@@ -167,6 +173,22 @@ def load_project(directory: Path) -> DevelopmentProject:
             if not url:
                 raise ProjectError("Firmware icon must be a supported image up to 16 KiB")
             metadata["icon_data_url"] = url
+        if raw.get("cover", "") != "":
+            cover = safe_relative(firmware, raw["cover"])
+            if not cover.is_file():
+                raise ProjectError("Firmware cover must be an image file")
+            with cover.open("rb") as stream:
+                content = stream.read(MAX_APPLICATION_IMAGE_BYTES + 1)
+            if len(content) > MAX_APPLICATION_IMAGE_BYTES:
+                raise ProjectError("Firmware cover image exceeds 5 MiB")
+            url = (
+                image_data_url(content)
+                if len(content) <= MAX_FIRMWARE_COVER_BYTES
+                else None
+            ) or cover_data_url(content)
+            if not url:
+                raise ProjectError("Firmware cover must be a supported image up to 160 KiB")
+            metadata["cover_data_url"] = url
     return DevelopmentProject(
         str(kind), root, application, firmware, metadata, build_directory
     )

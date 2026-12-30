@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .check import check_application
+from watcherobot.runtime.daemon.application.manifest import (
+    ApplicationManifestError,
+)
+from .check import ApplicationCheckResult, check_application
 from .credentials import CredentialStoreError
 from .events import ErrorCode, EventSink, ProgressEvent
 from .login import LoginError, login_status
@@ -80,6 +83,7 @@ def publish_application(
         application_dir,
         watcherobot_version=watcherobot_version,
     )
+    _validate_publish_assets(application)
     files = prepare_space_upload_files(application_dir, application) if provider == "huggingface" else tuple(
         UploadFile.from_path(p.as_posix(), Path(application_dir).resolve() / p)
         for p in collect_application_source_files(Path(application_dir).resolve())
@@ -202,6 +206,19 @@ def _load_verified_identity(
         ),
         token,
     )
+
+
+def _validate_publish_assets(application: ApplicationCheckResult) -> None:
+    missing = [
+        field
+        for field in ("icon", "images")
+        if not getattr(application, field)
+    ]
+    if missing:
+        raise ApplicationManifestError(
+            "Publishing requires non-empty app.json fields: "
+            + ", ".join(missing)
+        )
 
 
 def _remote_error(message: str, error: Exception) -> PublishError:

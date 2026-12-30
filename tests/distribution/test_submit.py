@@ -138,7 +138,7 @@ def test_submit_can_target_an_explicit_published_commit(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("missing_field", "empty_value"),
-    [("description", ""), ("author", ""), ("images", [])],
+    [("description", ""), ("author", ""), ("icon", ""), ("images", [])],
 )
 def test_submit_requires_complete_storefront_metadata_before_remote_calls(
     tmp_path: Path,
@@ -167,29 +167,19 @@ def test_submit_requires_complete_storefront_metadata_before_remote_calls(
     assert hub.calls == []
 
 
-def test_submit_allows_missing_icon_and_uses_default_display(
+def test_submit_rejects_missing_icon_before_remote_calls(
     tmp_path: Path,
 ) -> None:
     write_application(tmp_path, icon="")
     hub = FakePublishHub(remote_manifest=manifest_document(icon=""))
 
-    result = _submit(tmp_path, hub)
+    with pytest.raises(
+        ApplicationManifestError,
+        match="Catalog submission requires non-empty app.json fields: icon",
+    ):
+        _submit(tmp_path, hub)
 
-    assert result.pr_status == "pending"
-    assert [name for name, _ in hub.calls] == [
-        "head",
-        "read_repository_file",
-        "read_repository_file",
-        "read_catalog_directory",
-        "list_prs",
-        "create_pr",
-    ]
-    create_pr_call = hub.calls[-1][1]
-    assert isinstance(create_pr_call, tuple)
-    description = create_pr_call[5]
-    assert isinstance(description, str)
-    assert "| Icon | Default WatcherRobot icon |" in description
-    assert "![Application icon]" not in description
+    assert hub.calls == []
 
 
 def test_submit_rejects_local_manifest_that_differs_from_fixed_source(

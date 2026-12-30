@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -15,14 +16,9 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
+from watcherobot import __version__
 from watcherobot.distribution.credentials import SystemCredentialStore
 from watcherobot.distribution.providers import get_provider
-from watcherobot.distribution.visual_templates import (
-    default_firmware_cover_data_url,
-    default_firmware_icon_data_url,
-    list_visual_templates,
-    resolve_category,
-)
 
 from .catalog import (
     FirmwareRelease,
@@ -33,6 +29,10 @@ from .contract import FirmwareError, FirmwareRequirement, version_key
 from .paths import filesystem_path
 from .platforms import FirmwarePlatform
 from .transfer import Progress, acquire_package, release_record
+
+_REAL_FIRMWARE_PLATFORM = FirmwarePlatform
+_FIRMWARE_MARKETPLACE_SNAPSHOT_SCHEMA = 2
+_MAX_IMAGE_WORKERS = 6
 
 ACTIONS = {
     "inspect",
@@ -48,7 +48,6 @@ ACTIONS = {
     "history",
     "configure",
     "status",
-    "visual_templates",
 }
 
 
@@ -161,6 +160,25 @@ def _cache_catalog(
         raise FirmwareError("Unable to persist the current firmware catalog; retry") from None
 
 
+def _image_cache_key(
+    *,
+    provider: str,
+    target_repo_id: str,
+    target_commit: str,
+    rel_path: str,
+    is_cover: bool,
+) -> str:
+    slot = "cover" if is_cover else "icon"
+    if rel_path.startswith("firmwares/"):
+        # Catalog-hosted firmware assets live under versioned immutable paths
+        # (`firmwares/<id>/assets/<version>/<file>`), so unrelated catalog commits
+        # must not invalidate already-cached firmware images.
+        identity = f"{provider}:{slot}:{target_repo_id}:{rel_path}"
+    else:
+        identity = f"{provider}:{slot}:{target_repo_id}:{target_commit}:{rel_path}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
 def _resolve_external_firmware_image(
     *,
     provider: str,
@@ -171,8 +189,11 @@ def _resolve_external_firmware_image(
     is_cover: bool,
     catalog_repo_id: str | None = None,
     catalog_commit: str | None = None,
+    preloaded_raw: bytes | None = None,
+    gitee_repo: Any | None = None,
+    hf_api: Any | None = None,
 ) -> str:
-    """Fetch and permanently cache one immutable firmware icon/cover image by commit."""
+    """Fetch and permanently cache one immutable firmware icon/cover image."""
     if not rel_path:
         return ""
     if rel_path.startswith("firmwares/") and catalog_repo_id and catalog_commit:
@@ -181,9 +202,13 @@ def _resolve_external_firmware_image(
     else:
         target_repo_id = repo_id
         target_commit = commit
-    cache_key = hashlib.sha256(
-        f"{target_repo_id}:{target_commit}:{rel_path}".encode("utf-8")
-    ).hexdigest()
+    cache_key = _image_cache_key(
+        provider=provider,
+        target_repo_id=target_repo_id,
+        target_commit=target_commit,
+        rel_path=rel_path,
+        is_cover=is_cover,
+    )
     image_cache = cache_root / provider / "images" / f"{cache_key}.txt"
     try:
         if image_cache.is_file():
@@ -193,41 +218,102 @@ def _resolve_external_firmware_image(
     except OSError:
         pass
 
-    raw: bytes | None = None
-    try:
-        if provider == "gitee":
-            from watcherobot.distribution.gitee_git import GiteeGitRepository
+    raw: bytes | None = preloaded_raw
+    if raw is None:
+        try:
+            if provider == "gitee":
+                if gitee_repo is None:
+                    from watcherobot.distribution.gitee_git import GiteeGitRepository
 
-            raw = GiteeGitRepository().read_repository_file(
-                repo_id=target_repo_id, commit=target_commit, path=rel_path
-            )
-        else:
-            from huggingface_hub import HfApi
-            from watcherobot.distribution.hf_marketplace import read_bounded_hf_file
+                    gitee_repo = GiteeGitRepository()
+                raw = gitee_repo.read_repository_file(
+                    repo_id=target_repo_id, commit=target_commit, path=rel_path
+                )
+            else:
+                from watcherobot.distribution.hf_marketplace import read_bounded_hf_file
 
-            downloaded = HfApi(token=False).hf_hub_download(
-                repo_id=target_repo_id,
-                repo_type="dataset",
-                filename=rel_path,
-                revision=target_commit,
-            )
-            raw = read_bounded_hf_file(downloaded)
-    except Exception:
-        return ""
+                if hf_api is None:
+                    from huggingface_hub import HfApi
+
+                    hf_api = HfApi(token=False)
+                downloaded = hf_api.hf_hub_download(
+                    repo_id=target_repo_id,
+                    repo_type="dataset",
+                    filename=rel_path,
+                    revision=target_commit,
+                )
+                raw = read_bounded_hf_file(downloaded)
+        except Exception:
+            return ""
 
     if not raw:
         return ""
     from watcherobot.distribution.marketplace_icons import cover_data_url, image_data_url
 
-    encoded = cover_data_url(raw) if is_cover else image_data_url(raw)
+    encoded = cover_data_url(raw) if is_cover else (image_data_url(raw) or cover_data_url(raw))
     if not encoded:
         return ""
     try:
         image_cache.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        image_cache.write_text(encoded, encoding="utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=".img-", dir=image_cache.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(encoded)
+                stream.flush()
+            os.replace(tmp_name, image_cache)
+        finally:
+            Path(tmp_name).unlink(missing_ok=True)
     except OSError:
         pass
     return encoded
+
+
+def _read_marketplace_snapshot(
+    root: Path, provider: str, expected_commit: str
+) -> dict[str, Any] | None:
+    path = root / provider / "marketplace_snapshot.json"
+    catalog_path = root / provider / "catalog.json"
+    try:
+        if (
+            not path.is_file()
+            or not catalog_path.is_file()
+            or path.stat().st_size > 8 * 1024 * 1024
+        ):
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            isinstance(payload, dict)
+            and payload.get("schema_version") == _FIRMWARE_MARKETPLACE_SNAPSHOT_SCHEMA
+            and payload.get("watcherobot_version") == __version__
+            and payload.get("catalog_commit") == expected_commit
+            and isinstance(payload.get("firmwares"), list)
+        ):
+            return {
+                "catalog_commit": expected_commit,
+                "firmwares": payload["firmwares"],
+                "warnings": [],
+                "stale": False,
+            }
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _write_marketplace_snapshot(
+    root: Path, provider: str, commit: str, firmwares: list[dict[str, Any]]
+) -> None:
+    try:
+        _write(
+            root / provider / "marketplace_snapshot.json",
+            {
+                "schema_version": _FIRMWARE_MARKETPLACE_SNAPSHOT_SCHEMA,
+                "watcherobot_version": __version__,
+                "catalog_commit": commit,
+                "firmwares": firmwares,
+            },
+        )
+    except (FirmwareError, OSError):
+        pass
 
 
 def _selected(
@@ -373,8 +459,32 @@ def execute(
             progress(stage="fetching_catalog")
             warnings = []
             commit = None
+            catalog_assets: dict[str, bytes] = {}
+            state = _catalog_state(root, provider)
+            catalog_invalidated = (
+                str(state) in _UNSAFE_CATALOGS or state.with_suffix(".invalid").exists()
+            )
+            using_default_catalog = (
+                isinstance(backend, _REAL_FIRMWARE_PLATFORM)
+                and type(backend).catalog is _REAL_FIRMWARE_PLATFORM.catalog
+                and "catalog" not in backend.__dict__
+            )
+            if using_default_catalog and not catalog_invalidated:
+                try:
+                    latest_commit = backend.latest_catalog_commit()
+                except Exception:
+                    latest_commit = None
+                if isinstance(latest_commit, str) and latest_commit:
+                    cached_snapshot = _read_marketplace_snapshot(
+                        root, provider, latest_commit
+                    )
+                    if cached_snapshot is not None:
+                        return cached_snapshot
             try:
                 commit, releases = backend.catalog()
+                raw_assets = getattr(backend, "_last_catalog_assets", None)
+                if isinstance(raw_assets, dict):
+                    catalog_assets = raw_assets
             except Exception:
                 warnings.append("firmware_catalog_unavailable")
                 try:
@@ -388,12 +498,28 @@ def execute(
                     releases = ()
             else:
                 _cache_catalog(root, provider, releases, catalog_commit=commit)
-            enriched_firmwares: list[dict[str, Any]] = []
-            visual_templates: dict[str, dict[str, str]] = {}
+
+            active_releases = [item for item in releases if not item.withdrawn]
             catalog_repo_id = get_provider(provider).catalog
-            for item in releases:
-                if item.withdrawn:
-                    continue
+
+            shared_gitee: Any | None = None
+            shared_hf: Any | None = None
+            needs_remote_image = any(
+                (not item.icon_data_url and item.icon_path and item.icon_path not in catalog_assets)
+                or (not item.cover_data_url and item.cover_path and item.cover_path not in catalog_assets)
+                for item in active_releases
+            )
+            if needs_remote_image:
+                if provider == "gitee":
+                    from watcherobot.distribution.gitee_git import GiteeGitRepository
+
+                    shared_gitee = GiteeGitRepository()
+                else:
+                    from huggingface_hub import HfApi
+
+                    shared_hf = HfApi(token=False)
+
+            def _enrich(item: FirmwareRelease) -> dict[str, Any]:
                 record = asdict(item)
                 if not record.get("icon_data_url") and item.icon_path:
                     record["icon_data_url"] = _resolve_external_firmware_image(
@@ -405,6 +531,9 @@ def execute(
                         is_cover=False,
                         catalog_repo_id=catalog_repo_id,
                         catalog_commit=commit,
+                        preloaded_raw=catalog_assets.get(item.icon_path),
+                        gitee_repo=shared_gitee,
+                        hf_api=shared_hf,
                     )
                 if not record.get("cover_data_url") and item.cover_path:
                     record["cover_data_url"] = _resolve_external_firmware_image(
@@ -416,37 +545,28 @@ def execute(
                         is_cover=True,
                         catalog_repo_id=catalog_repo_id,
                         catalog_commit=commit,
+                        preloaded_raw=catalog_assets.get(item.cover_path),
+                        gitee_repo=shared_gitee,
+                        hf_api=shared_hf,
                     )
-                missing_icon = not record.get("icon_data_url")
-                missing_cover = not record.get("cover_data_url")
-                if missing_icon or missing_cover:
-                    category = resolve_category(
-                        None, item.firmware_id, item.name, item.description,
-                    )
-                    record["visual_template_category"] = category
-                    bucket = visual_templates.setdefault(category, {})
-                    if missing_icon:
-                        bucket.setdefault(
-                            "firmware_icon_data_url",
-                            default_firmware_icon_data_url(category),
-                        )
-                    if missing_cover:
-                        bucket.setdefault(
-                            "firmware_cover_data_url",
-                            default_firmware_cover_data_url(category),
-                        )
-                enriched_firmwares.append(record)
-            payload: dict[str, Any] = {
+                return record
+
+            if len(active_releases) > 1:
+                workers = min(_MAX_IMAGE_WORKERS, len(active_releases))
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    enriched_firmwares = list(executor.map(_enrich, active_releases))
+            else:
+                enriched_firmwares = [_enrich(item) for item in active_releases]
+
+            if commit and not warnings:
+                _write_marketplace_snapshot(root, provider, commit, enriched_firmwares)
+
+            return {
                 "catalog_commit": commit,
                 "firmwares": enriched_firmwares,
                 "warnings": warnings,
                 "stale": bool(warnings),
             }
-            if visual_templates:
-                payload["visual_templates"] = visual_templates
-            return payload
-    if action == "visual_templates":
-        return {"templates": list_visual_templates()}
     if action == "requirements":
         return {
             "requires_firmware": _app_requirement(store_root, request.get("app_id"))

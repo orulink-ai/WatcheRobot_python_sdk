@@ -7,6 +7,7 @@ from io import BytesIO
 import xml.etree.ElementTree as ET
 
 from watcherobot.application.images import (
+    MAX_APPLICATION_IMAGE_BYTES,
     is_safe_relative_posix_path,
     validate_application_image_bytes,
 )
@@ -31,12 +32,52 @@ def _read_safe_repo_file(
         return None
 
 
+def _is_valid_gif_bytes(data: bytes) -> bool:
+    if not data.startswith((b"GIF87a", b"GIF89a")):
+        return False
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    try:
+        with Image.open(BytesIO(data)) as img:
+            if (img.format or "").upper() != "GIF":
+                return False
+            width, height = img.size
+            if width <= 0 or height <= 0 or width * height > 25_000_000:
+                return False
+            img.load()
+        return True
+    except Exception:
+        return False
+
+
+def validate_application_icon_bytes(data: bytes) -> bool:
+    """Return whether bytes are a bounded, decodable icon (PNG/JPEG/WebP/GIF/SVG up to 5 MiB)."""
+    if not data or len(data) > MAX_APPLICATION_IMAGE_BYTES:
+        return False
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return _is_valid_gif_bytes(data)
+    if image_data_url(data) is not None:
+        return True
+    try:
+        validate_application_image_bytes(data, label="icon")
+        return True
+    except ValueError:
+        return False
+
+
 def read_marketplace_icon(
     hub: MarketplaceHubClient, *, repo_id: str, commit: str, path: str,
 ) -> str | None:
     """Return image data, never a provider URL or a read outside the pinned tree."""
     data = _read_safe_repo_file(hub, repo_id=repo_id, commit=commit, path=path)
-    return image_data_url(data) if data is not None else None
+    if data is None:
+        return None
+    direct = image_data_url(data)
+    if direct is not None:
+        return direct
+    return cover_data_url(data)
 
 
 def read_marketplace_cover(

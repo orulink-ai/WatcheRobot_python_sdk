@@ -28,7 +28,6 @@ from watcherobot.distribution.ports import (
     HubInvalidResponse,
 )
 from watcherobot.distribution.submit import SubmitError, submit_application
-from watcherobot.distribution.visual_templates import default_app_cover_data_url
 from watcherobot.application.images import (
     MAX_APPLICATION_IMAGE_BYTES,
     MAX_APPLICATION_IMAGE_PIXELS,
@@ -352,10 +351,12 @@ def test_submit_verifies_all_remote_images_and_embeds_them_in_pr(
 ) -> None:
     cover = _make_image_bytes((600, 400), fmt="PNG")
     shot = _make_image_bytes((400, 300), fmt="JPEG")
+    icon = _make_image_bytes((64, 64), fmt="PNG")
     _write_app(
         tmp_path,
         images=["assets/cover.png", "assets/shot.jpg"],
-        create_images={"assets/cover.png": cover, "assets/shot.jpg": shot},
+        create_images={"assets/icon.png": icon, "assets/cover.png": cover, "assets/shot.jpg": shot},
+        extra={"icon": "assets/icon.png"},
     )
     remote_manifest = (tmp_path / "app.json").read_bytes()
 
@@ -364,6 +365,8 @@ def test_submit_verifies_all_remote_images_and_embeds_them_in_pr(
             self.calls.append(("read_repository_file", (repo_id, commit, path)))
             if path == "app.json":
                 return remote_manifest
+            if path == "assets/icon.png":
+                return icon
             if path == "assets/cover.png":
                 return cover
             if path == "assets/shot.jpg":
@@ -384,7 +387,7 @@ def test_submit_verifies_all_remote_images_and_embeds_them_in_pr(
 
     assert result.pr_status == "pending"
     read_paths = [args[2] for name, args in hub.calls if name == "read_repository_file"]
-    assert read_paths == ["app.json", "assets/cover.png", "assets/shot.jpg"]
+    assert read_paths == ["app.json", "assets/icon.png", "assets/cover.png", "assets/shot.jpg"]
     description = hub.calls[-1][1][5]
     assert "| Images | `assets/cover.png`, `assets/shot.jpg` |" in description
     assert f"/{raw_segment}/{SPACE_COMMIT}/assets/cover.png" in description
@@ -393,10 +396,12 @@ def test_submit_verifies_all_remote_images_and_embeds_them_in_pr(
 
 def test_submit_rejects_corrupt_remote_image_without_creating_pr(tmp_path: Path) -> None:
     cover = _make_image_bytes()
+    icon = _make_image_bytes((64, 64), fmt="PNG")
     _write_app(
         tmp_path,
         images=["assets/cover.png"],
-        create_images={"assets/cover.png": cover},
+        create_images={"assets/icon.png": icon, "assets/cover.png": cover},
+        extra={"icon": "assets/icon.png"},
     )
     remote_manifest = (tmp_path / "app.json").read_bytes()
 
@@ -405,6 +410,8 @@ def test_submit_rejects_corrupt_remote_image_without_creating_pr(tmp_path: Path)
             self.calls.append(("read_repository_file", (repo_id, commit, path)))
             if path == "app.json":
                 return remote_manifest
+            if path == "assets/icon.png":
+                return icon
             return b"corrupted-not-an-image"
 
     hub = CorruptRemoteHub(remote_manifest=remote_manifest)
@@ -572,9 +579,8 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
                 return cover
             raise HubFileNotFound(path)
 
-    # The local template is deduplicated in visual_templates without remote cover requests or icon budget usage.
+    # Without cover budget, no remote cover requests happen and no visual_templates are injected.
     expected_icon = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
-    fallback = default_app_cover_data_url("general")
     monkeypatch.setattr(mp_module, "MAX_CATALOG_COVER_BYTES", 10)
     res_tiny = load_official_marketplace(provider="huggingface", hub=Hub(), watcherobot_version="1.5.0")
     assert requested_covers == []
@@ -582,21 +588,18 @@ def test_marketplace_keeps_icon_and_cover_budgets_independent_and_handles_missin
     for app in res_tiny.applications:
         assert app.icon_data_url == expected_icon
         assert app.cover_data_url is None
-        assert app.visual_template_category == "general"
-    assert res_tiny.visual_templates == {"general": {"app_cover_data_url": fallback}}
+    assert "visual_templates" not in res_tiny.to_dict()
 
-    # With normal budget, app 1 keeps its user-uploaded cover and app 2 references the deduplicated template.
+    # With normal budget, app 1 keeps its user-uploaded cover and app 2 leaves cover empty (no fallback template).
     monkeypatch.setattr(mp_module, "MAX_CATALOG_COVER_BYTES", MAX_CATALOG_COVER_BYTES)
     res = load_official_marketplace(provider="huggingface", hub=Hub(), watcherobot_version="1.5.0")
     assert requested_covers == ["cover.png", "missing.png"]
     thumbnail = cover_data_url(cover)
-    assert thumbnail is not None and thumbnail != fallback
+    assert thumbnail is not None
     assert res.applications[0].cover_data_url == thumbnail
-    assert res.applications[0].visual_template_category is None
     assert res.applications[1].cover_data_url is None
-    assert res.applications[1].visual_template_category == "general"
     assert "cover_data_url" not in res.to_dict()["applications"][1]
-    assert res.to_dict()["visual_templates"] == {"general": {"app_cover_data_url": fallback}}
+    assert "visual_templates" not in res.to_dict()
 
 
 def test_gitee_git_reads_image_above_one_mib_and_keeps_metadata_at_one_mib(tmp_path: Path) -> None:
@@ -750,17 +753,24 @@ def test_submit_classifies_oversized_remote_image_consistently_on_hf(tmp_path: P
     _write_app(
         tmp_path,
         images=["assets/cover.png"],
-        create_images={"assets/cover.png": local_cover},
+        create_images={"assets/icon.png": local_cover, "assets/cover.png": local_cover},
+        extra={"icon": "assets/icon.png"},
     )
     remote_manifest = (tmp_path / "app.json").read_bytes()
     remote_manifest_file = tmp_path / "remote_app.json"
     remote_manifest_file.write_bytes(remote_manifest)
+    remote_icon_file = tmp_path / "remote_icon.png"
+    remote_icon_file.write_bytes(local_cover)
     remote_huge_cover = tmp_path / "remote_huge.png"
     remote_huge_cover.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * MAX_APPLICATION_IMAGE_BYTES)
 
     class OversizedHfApi:
         def hf_hub_download(self, *, filename, **kwargs):
-            return str(remote_manifest_file if filename == "app.json" else remote_huge_cover)
+            if filename == "app.json":
+                return str(remote_manifest_file)
+            if filename == "assets/icon.png":
+                return str(remote_icon_file)
+            return str(remote_huge_cover)
 
         def repo_info(self, **kwargs):
             return SimpleNamespace(sha=SPACE_COMMIT)

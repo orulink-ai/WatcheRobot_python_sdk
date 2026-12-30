@@ -65,7 +65,9 @@ def write_application(root: Path, **manifest_overrides: object) -> None:
     root.joinpath("app.py").write_text("print('demo')\n", encoding="utf-8")
     icon = manifest_overrides.get("icon", "icon.png")
     if isinstance(icon, str) and icon:
-        root.joinpath(icon).write_bytes(b"application-icon")
+        icon_path = root.joinpath(icon)
+        icon_path.parent.mkdir(parents=True, exist_ok=True)
+        icon_path.write_bytes(SAMPLE_COVER_BYTES)
     images = manifest_overrides.get("images", ["cover.png"])
     if isinstance(images, list):
         for image in images:
@@ -173,7 +175,7 @@ class FakePublishHub:
         if path == "app.json":
             return self.remote_manifest
         if path == "icon.png":
-            return b"application-icon"
+            return SAMPLE_COVER_BYTES
         if path == "cover.png":
             return SAMPLE_COVER_BYTES
         raise HubNetworkError("file unavailable")
