@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Any
 
 from websockets.asyncio.server import ServerConnection
+from websockets.exceptions import ConnectionClosed
 
 from .device_state import DeviceConnectionStateRegistry
 
@@ -125,7 +126,10 @@ class ExternalConnectionRegistry:
         for connection in list(self.connections_for(role)):
             if connection is exclude:
                 continue
-            await connection.websocket.send(frame)
+            try:
+                await connection.websocket.send(frame)
+            except (ConnectionClosed, OSError):
+                continue
             sent += 1
         return sent
 

@@ -659,3 +659,117 @@ def test_device_session_end_releases_daemon_slot_without_stopping_application(
             await runtime.stop()
 
     asyncio.run(scenario())
+
+
+def test_device_disconnect_during_application_send_keeps_application_alive_and_recovers(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        app_dir = tmp_path / "application"
+        _write_relay_application(app_dir)
+        app_dir.joinpath("app.py").write_text(
+            """
+import asyncio
+import json
+import os
+from websockets.asyncio.client import connect
+
+async def main():
+    async with (
+        connect(os.environ["WATCHER_APP_DESKTOP_WS_URL"]) as desktop,
+        connect(os.environ["WATCHER_APP_DEVICE_WS_URL"]) as device,
+    ):
+        async def pump_outbound():
+            seq = 0
+            while True:
+                seq += 1
+                await device.send(json.dumps({"type": "ctrl.keepalive", "data": {"seq": seq}}))
+                await asyncio.sleep(0.01)
+
+        async def drain(ws):
+            async for _ in ws:
+                pass
+
+        await asyncio.gather(pump_outbound(), drain(desktop), drain(device))
+
+asyncio.run(main())
+""".strip()
+            + "\n",
+            encoding="utf-8",
+        )
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app="test_app",
+            managed_app_root=Path(sys.executable).parent,
+            external_host="127.0.0.1",
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+        )
+        runtime.application._channel_loss_grace_timeout = 0.25
+        _select_python_application(runtime, app_dir)
+        await runtime.start()
+        device = await connect_runtime_hardware(runtime)
+        reconnected_device = None
+
+        try:
+            await runtime.start_application()
+            application_pid = runtime.application.process_id
+            assert application_pid is not None
+
+            # Confirm frames are flowing from Application -> Device.
+            first_frame = json.loads(await asyncio.wait_for(device.recv(), timeout=2))
+            assert first_frame["type"] == "ctrl.keepalive"
+
+            # Force a ConnectionClosed from the server-side device websocket
+            # right while the Application is continuously sending frames,
+            # reproducing the exact ping-timeout abort race.
+            from websockets.exceptions import ConnectionClosedError
+            from websockets.frames import Close
+
+            for external in runtime.connection_registry.connections_for(
+                runtime.external_server.registry.connections_for.__self__.connections_for(
+                    __import__(
+                        "watcherobot.runtime.daemon.connections.registry",
+                        fromlist=["ExternalClientRole"],
+                    ).ExternalClientRole.DEVICE
+                )[0].role
+            ):
+                original_send = external.websocket.send
+
+                async def failing_send(_frame, _orig=original_send):
+                    raise ConnectionClosedError(
+                        rcvd=None,
+                        sent=Close(1006, "device ping timeout"),
+                    )
+
+                external.websocket.send = failing_send  # type: ignore[method-assign]
+
+            # Wait past channel_loss_grace_timeout to ensure Daemon does NOT
+            # misclassify the device failure as an Application channel loss.
+            await asyncio.sleep(0.5)
+            assert runtime.application.process_id == application_pid
+            assert runtime.application.last_state is ApplicationState.RUNNING
+            assert runtime.application.registry.active_run is not None
+            assert (
+                runtime.application.registry.active_run.state
+                is ApplicationState.RUNNING
+            )
+
+            # Now abort the dead device socket, reconnect a fresh hardware
+            # client, and verify the surviving Application seamlessly resumes.
+            await device.close()
+            await asyncio.sleep(0.1)
+            reconnected_device = await connect_runtime_hardware(runtime)
+            resumed_frame = json.loads(
+                await asyncio.wait_for(reconnected_device.recv(), timeout=2)
+            )
+            assert resumed_frame["type"] == "ctrl.keepalive"
+            assert runtime.application.process_id == application_pid
+        finally:
+            await device.close()
+            if reconnected_device is not None:
+                await reconnected_device.close()
+            await runtime.stop()
+
+    asyncio.run(scenario())

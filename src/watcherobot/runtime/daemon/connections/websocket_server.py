@@ -305,7 +305,10 @@ class ExternalWebSocketServer:
                         )
                         if inspect.isawaitable(result):
                             await result
-                    await self.router.route_external(connection, frame)
+                    try:
+                        await self.router.route_external(connection, frame)
+                    except (ConnectionClosed, OSError):
+                        continue
             except ConnectionClosed:
                 pass
         finally:

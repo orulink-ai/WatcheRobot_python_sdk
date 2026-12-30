@@ -170,7 +170,12 @@ class LocalWebSocketApplicationBridge(ApplicationBridge):
             raise ChannelNotConnectedError(
                 f"Application channel is not connected: {channel.value}"
             )
-        await connection.send(frame)
+        try:
+            await connection.send(frame)
+        except (ConnectionClosed, OSError) as exc:
+            raise ChannelNotConnectedError(
+                f"Application channel is not connected: {channel.value}"
+            ) from exc
 
     async def _handle_connection(
         self,
@@ -203,7 +208,13 @@ class LocalWebSocketApplicationBridge(ApplicationBridge):
         try:
             try:
                 async for frame in connection:
-                    await _invoke_callback(self._on_frame, channel, frame)
+                    try:
+                        await _invoke_callback(self._on_frame, channel, frame)
+                    except (ConnectionClosed, OSError):
+                        # A downstream external peer disconnecting while a frame
+                        # is being forwarded must never tear down the
+                        # Application's own bridge channel.
+                        continue
             except ConnectionClosed:
                 pass
         finally:
