@@ -12,6 +12,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+pytest.skip(
+    "robot_intercom depends on SDK RTC/WebRTC, which is temporarily disabled pending future optimization",
+    allow_module_level=True,
+)
+
 ROOT = Path(__file__).parents[1] / "examples" / "robot_intercom"
 
 

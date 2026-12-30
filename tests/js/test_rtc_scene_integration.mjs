@@ -260,7 +260,8 @@ test("failed stop can retry its retained identity after status no longer supplie
   assert.equal(state.rtc.requestId, null);
 });
 
-test("End Scene retries only a retained combined-owned request after local audio was cleaned up", async () => {
+// Temporarily skipped while RTC/WebRTC combinedScene wiring in app.js is disabled:
+test.skip("End Scene retries only a retained combined-owned request after local audio was cleaned up", async () => {
   for (const combinedOwned of [true, false]) {
     const { state, context } = fixture();
     state.rtc.requestId = combinedOwned ? "browser-request-0001:1" : "independent-request";

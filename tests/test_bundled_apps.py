@@ -170,6 +170,27 @@ def test_modified_cache_is_not_overwritten(tmp_path):
 def test_catalog_covers_runtime_resources_without_development_data():
     import json
 
+    excluded_rtc_assets = {
+        'web/RNNOISE-LICENSE.txt',
+        'web/RNNOISE-NOTICE.md',
+        'web/RNNOISE-UPSTREAM-LICENSE.txt',
+        'web/combined-scene.mjs',
+        'web/mjpeg-chunk-reassembly.mjs',
+        'web/mjpeg-transport.mjs',
+        'web/rnnoise-vendor.mjs',
+        'web/rtc-audio-capture.mjs',
+        'web/rtc-audio-diagnostic.mjs',
+        'web/rtc-audio-health.mjs',
+        'web/rtc-audio-latency.mjs',
+        'web/rtc-connection-recovery.mjs',
+        'web/rtc-echo-probe.mjs',
+        'web/rtc-noise-core.mjs',
+        'web/rtc-noise-playback.mjs',
+        'web/rtc-noise-worklet.mjs',
+        'web/rtc-test-speech.mjs',
+        'web/video-feedback.mjs',
+        'web/video-frame-queue.mjs',
+    }
     package = Path(bundled_apps.__file__).parent
     catalog = json.loads((package / 'bundled-apps.json').read_text(encoding='utf-8'))
     assert set(catalog) == set(bundled_apps.DEMO_NAMES)
@@ -179,6 +200,8 @@ def test_catalog_covers_runtime_resources_without_development_data():
         expected = {'app.py', 'service.py', 'app.json', 'README.md', 'icon.svg'}
         for directory in ('web', 'assets', 'firmware'):
             expected.update(p.relative_to(root).as_posix() for p in (root / directory).rglob('*') if p.is_file())
+        if spec['directory'] == 'sdk_media_lab':
+            expected -= excluded_rtc_assets
         if spec['directory'] == 'expression_lab':
             expected.add('KUROBLOB_AI_LICENSE.txt')
         assert selected == expected

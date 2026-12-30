@@ -6,6 +6,11 @@ from threading import Timer
 
 import pytest
 
+pytest.skip(
+    "RTC/WebRTC is temporarily disabled pending future optimization",
+    allow_module_level=True,
+)
+
 from watcherobot.application.rtc import (
     ApplicationRtc,
     RTC_AUDIO_CAPABILITY,

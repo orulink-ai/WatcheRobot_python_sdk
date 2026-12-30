@@ -33,15 +33,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from PIL import Image
-from watcherobot.application import rtc as application_rtc
-
-
-RTC_AUDIO_CAPABILITY = getattr(
-    application_rtc,
-    "RTC_AUDIO_CAPABILITY",
-    "rtc.audio.full_duplex.v1",
-)
-RTC_VIDEO_CAPABILITY = application_rtc.RTC_VIDEO_CAPABILITY
+# Temporarily disabled pending future RTC/WebRTC optimization:
+# from watcherobot.application import rtc as application_rtc
+#
+# RTC_AUDIO_CAPABILITY = getattr(
+#     application_rtc,
+#     "RTC_AUDIO_CAPABILITY",
+#     "rtc.audio.full_duplex.v1",
+# )
+# RTC_VIDEO_CAPABILITY = application_rtc.RTC_VIDEO_CAPABILITY
 
 
 _MDNS_HOST_CANDIDATE = re.compile(
@@ -316,7 +316,7 @@ class MediaLabService:
         self,
         *,
         robot: Any,
-        rtc: Any,
+        rtc: Any = None,
         artifacts_dir: Path,
         sample_audio: Path,
         device_status_provider: Callable[[], Mapping[str, object]],
@@ -413,7 +413,8 @@ class MediaLabService:
                     "url": f"/artifacts/{filename}?v={path.stat().st_mtime_ns}",
                 }
         connection, evidence = self._capture_connected_evidence()
-        rtc = self._rtc.snapshot()
+        # Temporarily disabled pending future RTC/WebRTC optimization:
+        # rtc = self._rtc.snapshot()
         return {
             "connected": connection.get("online") is True,
             "connection": connection,
@@ -427,13 +428,15 @@ class MediaLabService:
             "device": dict(self._robot.device_info),
             "resources": {
                 "baseline": dict(self._robot.resource_baseline),
-                "rtc_baseline": dict(self._robot.resource_rtc_baseline),
+                # Temporarily disabled pending future RTC/WebRTC optimization:
+                # "rtc_baseline": dict(self._robot.resource_rtc_baseline),
                 "current": evidence["snapshot"],
                 "generation": evidence.get("generation"),
                 "history": list(self._robot.resource_history),
                 "telemetry": self.resource_telemetry_status(connection=connection, evidence=evidence),
             },
-            "rtc": rtc,
+            # Temporarily disabled pending future RTC/WebRTC optimization:
+            # "rtc": rtc,
             "procedural": self.procedural_status(connection=connection, evidence=evidence),
             "sd_baseline": self.sd_baseline_status(),
             "scenario_recording": self.scenario_recording_status(),
@@ -457,7 +460,6 @@ class MediaLabService:
 
         with self._live_video_lifecycle_lock:
             connection = self._device_status()
-            rtc = self._rtc.snapshot()
             disconnected = connection.get("online") is False and connection.get("state") in {
                 "idle", "disconnected", "discovering", "connecting", "reconnecting",
             }
@@ -467,15 +469,13 @@ class MediaLabService:
                         self._release_concurrency_cleanup(name)
                 finally:
                     self._concurrency_lifecycle_lock.release()
-            if connection.get("online") is not True and rtc.get("active") is True:
-                self._rtc.reset(reason="device_offline")
-                rtc = self._rtc.snapshot()
-            # ``failed`` is diagnostic, not a release barrier: the Device follows it
-            # with teardown and a terminal ``stopped`` event. Releasing the media
-            # lease on ``failed`` would allow a new camera/audio action to overlap
-            # the old session's hardware cleanup.
-            if connection.get("online") is not True or rtc.get("state") == "stopped":
-                self._release_live_video_lock()
+            # Temporarily disabled pending future RTC/WebRTC optimization:
+            # rtc = self._rtc.snapshot()
+            # if connection.get("online") is not True and rtc.get("active") is True:
+            #     self._rtc.reset(reason="device_offline")
+            #     rtc = self._rtc.snapshot()
+            # if connection.get("online") is not True or rtc.get("state") == "stopped":
+            #     self._release_live_video_lock()
         self._refresh_device_snapshot(connection)
         with self._inference_lock:
             if self._inference_lease is not None:
@@ -886,7 +886,9 @@ class MediaLabService:
                 return "skipped_rate_limit"
         connection, evidence = self._capture_connected_evidence(connection=connection)
         snapshot = evidence["snapshot"]
-        rtc = deepcopy(self._rtc.snapshot())
+        # Temporarily disabled pending future RTC/WebRTC optimization:
+        # rtc = deepcopy(self._rtc.snapshot())
+        rtc: dict[str, object] = {}
         procedural = self.procedural_status(connection=connection, evidence=evidence)
         sd_baseline = self.sd_baseline_status()
         telemetry = self.resource_telemetry_status(connection=connection, evidence=evidence)
@@ -1964,11 +1966,12 @@ def create_web_app(service: MediaLabService, *, web_root: Path) -> FastAPI:
             # before closing media domains and the ApplicationContext transport.
             stopping.set()
             await asyncio.gather(maintenance_task, sampling_task)
-            try:
-                if service._rtc.snapshot().get("active") is True:
-                    await asyncio.to_thread(service.stop_live_video)
-            except Exception:
-                _LOGGER.exception("RTC shutdown could not be confirmed")
+            # Temporarily disabled pending future RTC/WebRTC optimization:
+            # try:
+            #     if service._rtc.snapshot().get("active") is True:
+            #         await asyncio.to_thread(service.stop_live_video)
+            # except Exception:
+            #     _LOGGER.exception("RTC shutdown could not be confirmed")
             try:
                 await asyncio.to_thread(service.stop_sd_baseline)
             except Exception:
@@ -2061,18 +2064,19 @@ def create_web_app(service: MediaLabService, *, web_root: Path) -> FastAPI:
     async def index() -> HTMLResponse:
         return HTMLResponse(web_root.joinpath("index.html").read_text(encoding="utf-8"))
 
-    @app.post("/api/diagnostics/rtc-audio/{channel}")
-    async def save_rtc_audio_diagnostic(channel: str, request: Request) -> dict[str, object]:
-        if channel not in {"computer", "robot-raw", "robot-clean", "report"}:
-            raise HTTPException(status_code=404, detail="Unknown diagnostic channel")
-        limit = 65536 if channel == "report" else 2 * 1024 * 1024
-        data = bytearray()
-        async for chunk in request.stream():
-            if len(data) + len(chunk) > limit:
-                raise HTTPException(status_code=413, detail="Diagnostic upload too large")
-            data.extend(chunk)
-        return await _run_action(service.save_rtc_audio_diagnostic, channel=channel,
-                                 recording_id=request.headers.get("X-Recording-Id", ""), data=bytes(data))
+    # Temporarily disabled pending future RTC/WebRTC optimization:
+    # @app.post("/api/diagnostics/rtc-audio/{channel}")
+    # async def save_rtc_audio_diagnostic(channel: str, request: Request) -> dict[str, object]:
+    #     if channel not in {"computer", "robot-raw", "robot-clean", "report"}:
+    #         raise HTTPException(status_code=404, detail="Unknown diagnostic channel")
+    #     limit = 65536 if channel == "report" else 2 * 1024 * 1024
+    #     data = bytearray()
+    #     async for chunk in request.stream():
+    #         if len(data) + len(chunk) > limit:
+    #             raise HTTPException(status_code=413, detail="Diagnostic upload too large")
+    #         data.extend(chunk)
+    #     return await _run_action(service.save_rtc_audio_diagnostic, channel=channel,
+    #                              recording_id=request.headers.get("X-Recording-Id", ""), data=bytes(data))
 
     @app.get("/assets/app.js")
     async def javascript() -> FileResponse:
@@ -2109,9 +2113,10 @@ def create_web_app(service: MediaLabService, *, web_root: Path) -> FastAPI:
     async def status() -> dict[str, object]:
         return await asyncio.to_thread(service.status)
 
-    @app.get("/api/diagnostics/rtc-speech")
-    async def diagnostic_speech() -> FileResponse:
-        return FileResponse(service.diagnostic_speech_path(), media_type="audio/wav")
+    # Temporarily disabled pending future RTC/WebRTC optimization:
+    # @app.get("/api/diagnostics/rtc-speech")
+    # async def diagnostic_speech() -> FileResponse:
+    #     return FileResponse(service.diagnostic_speech_path(), media_type="audio/wav")
 
     @app.get("/api/events")
     async def events(after: int = 0) -> dict[str, object]:
@@ -2287,38 +2292,39 @@ def create_web_app(service: MediaLabService, *, web_root: Path) -> FastAPI:
         result["artifact_url"] = _artifact_url(str(result["artifact"]))
         return result
 
-    @app.post("/api/rtc/session/start")
-    @app.post("/api/video/session/start")
-    async def start_video(request: RtcSessionStartRequest) -> dict[str, object]:
-        return await _run_action(service.start_live_video, mode=request.mode, request_id=request.request_id)
-
-    @app.post("/api/rtc/session/signal")
-    @app.post("/api/video/session/signal")
-    async def video_signal(request: RtcSignalRequest) -> dict[str, object]:
-        return await _run_action(service.send_rtc_signal, request=request)
-
-    @app.post("/api/rtc/session/clock-ping")
-    @app.post("/api/video/session/clock-ping")
-    async def video_clock_ping(request: RtcClockPingRequest) -> dict[str, object]:
-        return await _run_action(
-            service.send_rtc_clock_ping,
-            browser_send_us=request.browser_send_us,
-        )
-
-    @app.post("/api/rtc/session/feedback")
-    @app.post("/api/video/session/feedback")
-    async def video_feedback(request: RtcFeedbackRequest) -> dict[str, object]:
-        return await _run_action(service.send_rtc_feedback, request=request)
-
-    @app.get("/api/rtc/session/events")
-    @app.get("/api/video/session/events")
-    async def video_events(after: int = 0) -> dict[str, object]:
-        return {"events": service.rtc_events(after=max(0, after))}
-
-    @app.post("/api/rtc/session/stop")
-    @app.post("/api/video/session/stop")
-    async def stop_video(request: RtcSessionStopRequest | None = None) -> dict[str, object]:
-        return await _run_action(service.stop_live_video, request_id=request.request_id if request else None)
+    # Temporarily disabled pending future RTC/WebRTC optimization:
+    # @app.post("/api/rtc/session/start")
+    # @app.post("/api/video/session/start")
+    # async def start_video(request: RtcSessionStartRequest) -> dict[str, object]:
+    #     return await _run_action(service.start_live_video, mode=request.mode, request_id=request.request_id)
+    #
+    # @app.post("/api/rtc/session/signal")
+    # @app.post("/api/video/session/signal")
+    # async def video_signal(request: RtcSignalRequest) -> dict[str, object]:
+    #     return await _run_action(service.send_rtc_signal, request=request)
+    #
+    # @app.post("/api/rtc/session/clock-ping")
+    # @app.post("/api/video/session/clock-ping")
+    # async def video_clock_ping(request: RtcClockPingRequest) -> dict[str, object]:
+    #     return await _run_action(
+    #         service.send_rtc_clock_ping,
+    #         browser_send_us=request.browser_send_us,
+    #     )
+    #
+    # @app.post("/api/rtc/session/feedback")
+    # @app.post("/api/video/session/feedback")
+    # async def video_feedback(request: RtcFeedbackRequest) -> dict[str, object]:
+    #     return await _run_action(service.send_rtc_feedback, request=request)
+    #
+    # @app.get("/api/rtc/session/events")
+    # @app.get("/api/video/session/events")
+    # async def video_events(after: int = 0) -> dict[str, object]:
+    #     return {"events": service.rtc_events(after=max(0, after))}
+    #
+    # @app.post("/api/rtc/session/stop")
+    # @app.post("/api/video/session/stop")
+    # async def stop_video(request: RtcSessionStopRequest | None = None) -> dict[str, object]:
+    #     return await _run_action(service.stop_live_video, request_id=request.request_id if request else None)
 
     @app.get("/artifacts/{filename}")
     async def artifact(filename: str) -> FileResponse:

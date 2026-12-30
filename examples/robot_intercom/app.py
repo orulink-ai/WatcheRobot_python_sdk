@@ -1,4 +1,9 @@
-"""Run Robot Intercom as a Daemon-managed Application."""
+"""Run Robot Intercom as a Daemon-managed Application.
+
+NOTE: SDK RTC/WebRTC (`ApplicationContext.rtc`) is temporarily disabled pending
+future optimization. This example is retained in source for future restoration
+and is currently unavailable at runtime.
+"""
 from __future__ import annotations
 
 import asyncio
