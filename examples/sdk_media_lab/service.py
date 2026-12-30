@@ -888,7 +888,6 @@ class MediaLabService:
         snapshot = evidence["snapshot"]
         # Temporarily disabled pending future RTC/WebRTC optimization:
         # rtc = deepcopy(self._rtc.snapshot())
-        rtc: dict[str, object] = {}
         procedural = self.procedural_status(connection=connection, evidence=evidence)
         sd_baseline = self.sd_baseline_status()
         telemetry = self.resource_telemetry_status(connection=connection, evidence=evidence)
@@ -908,7 +907,10 @@ class MediaLabService:
                 "resource_generation": evidence.get("generation"),
                 "connection": {key: connection.get(key) for key in ("request_id", "connection_id")},
                 "telemetry": telemetry,
-                "resources": snapshot, "rtc": rtc, "procedural": procedural,
+                "resources": snapshot,
+                # Temporarily disabled pending future RTC/WebRTC optimization:
+                # "rtc": rtc,
+                "procedural": procedural,
                 "sd_baseline": sd_baseline,
             }
             if len(self._recording_samples) == self._recording_samples.maxlen:

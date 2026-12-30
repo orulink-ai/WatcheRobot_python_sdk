@@ -1368,7 +1368,7 @@ def test_scene_recording_is_bounded_and_exports_missing_telemetry_honestly(tmp_p
     assert report["samples"][0]["resources"]["sequence"] == 2
     assert report["summary"]["memory"]["internal"]["free_bytes_min"] == 197
     assert "dma" not in report["summary"]["memory"]
-    assert report["samples"][0]["rtc"] == {}
+    assert "rtc" not in report["samples"][0]
 
 
 def test_scene_recording_marks_repeated_snapshot_stale(tmp_path, monkeypatch):

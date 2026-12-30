@@ -1,5 +1,9 @@
 # 更新日志
 
+## [Unreleased] - 待发布
+
+- **破坏性变更（暂已停用）**：暂时注释停用 SDK RTC / WebRTC 对外接口（`watcherobot.application.ApplicationRtc`、`RTC_PROTOCOL`、`RTC_AUDIO_CAPABILITY`、`RTC_VIDEO_CAPABILITY`、`RtcSessionRejectedError`、`ApplicationContext.rtc`、`WatcheRobot.resource_rtc_baseline`），待后续专项优化后恢复；内置测试台（`sdk-test-bench`）同步隐藏 RTC 面板与 `/api/rtc/*`、`/api/video/*`、`/api/diagnostics/rtc-*` 路由并移出 wheel 中 19 个 RTC 专用前端资源；`examples/robot_intercom` 暂不可用（PR #197）。
+
 ## [0.1.23] - 待发布
 
 - 开发对话指令：发布 0.1.23（包含 PR #195 强制图标与封面、移除视觉模板及广场拉取提速）

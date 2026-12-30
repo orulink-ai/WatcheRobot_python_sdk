@@ -5,10 +5,10 @@
 - 创建时间及时区：2026-12-30 22:31:00 UTC+08:00
 - 建档作者：wugui
 - 参与者：wugui
-- 最后更新时间：2026-12-30 22:45:30 UTC+08:00
+- 最后更新时间：2026-12-30 22:57:00 UTC+08:00
 - 关联 Issue / 需求：无Issue（发版前暂时屏蔽 SDK RTC / WebRTC 接口，待后续优化再恢复）
 - 相关分支：`chore/disable-rtc-temporarily`（基于 `origin/main` `32703a6`）
-- 关联 PR：待创建
+- 关联 PR：https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/197
 - 涉及模块：`src/watcherobot/application/rtc.py`、`src/watcherobot/application/__init__.py`、`src/watcherobot/application/context.py`、`src/watcherobot/application/transport.py`、`src/watcherobot/desktop_session.py`、`src/watcherobot/robot.py`、`src/watcherobot/bundled-apps.json`、`examples/sdk_media_lab/`、`examples/robot_intercom/`、`examples/README.md`、`tests/`
 - 类型：重构 / 配置
 - 任务状态：已完成
@@ -114,7 +114,14 @@ SDK 当前通过 `watcherobot.application.rtc`（`ApplicationRtc`、`context.rtc
 - 证据链接：`../../../../tests/application/test_rtc_disabled.py`
 
 ### Refactor：重构后
-- 回归范围、结果及证据；未重构则注明：同步修正 `src/watcherobot/application/rtc.py` 为 CRLF 换行以与仓库签出风格一致，全量 `pytest` 在其后完成并通过。
+- PR #197 自动审查意见跟进（2026-12-30 22:57）：
+  1. `examples/robot_intercom/app.py` 入口 `main()` 改为显式抛出带停用提示的 `RuntimeError`，避免运行时报 `AttributeError`，并补齐回归测试 `test_robot_intercom_entrypoint_reports_clear_disabled_error`；
+  2. `examples/sdk_media_lab/README.md` 顶部补充 RTC 暂已停用提示，明确下方历史章节仅作留档；
+  3. `examples/sdk_media_lab/app.json` 移除描述中的 `RTC` 字样并将版本由 `1.1.0` 升至 `1.1.1`（同步更新 `tests/test_examples.py`）；
+  4. `CHANGELOG.md` 新增 `## [Unreleased] - 待发布` 破坏性变更条目；
+  5. `examples/sdk_media_lab/service.py` 场景采样移除空 `"rtc": {}` 键（同步更新 `tests/test_sdk_media_lab.py`）；
+  6. `tests/test_bundled_apps.py` 复用 `tests/application/test_rtc_disabled.py` 的 `EXCLUDED_RTC_BUNDLED_FILES` 消除重复清单；
+  7. `src/watcherobot/application/rtc.py` 顶部补充完整恢复文件锚点清单。
 
 ### 其他验证与缺口
 - 手工测试及结果：本次未连真机手工启动浏览器验证（本地已完成 FastAPI TestClient 路由/页面检查、JS 语法检查、wheel 打包产物检查及全量自动化测试）。

@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parent
 
 
 async def main():
+    raise RuntimeError(
+        "Robot Intercom is temporarily unavailable: SDK RTC/WebRTC "
+        "(ApplicationContext.rtc) is disabled pending future optimization."
+    )
+    # Temporarily disabled pending future RTC/WebRTC optimization:
     data_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
     app_data = data_root / "WatcheRobot" / "robot-intercom"
     with open_listener(app_data / "http-port.json") as listener:

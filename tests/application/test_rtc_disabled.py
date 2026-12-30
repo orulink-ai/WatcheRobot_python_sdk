@@ -166,3 +166,24 @@ def test_sdk_media_lab_runs_without_rtc_and_hides_rtc_routes_and_panels(tmp_path
         status_response = client.get("/api/status")
         assert status_response.status_code == 200
         assert "rtc" not in status_response.json()
+
+
+def test_robot_intercom_entrypoint_reports_clear_disabled_error() -> None:
+    import asyncio
+    import sys
+
+    intercom_root = ROOT / "examples" / "robot_intercom"
+    spec = importlib.util.spec_from_file_location(
+        "robot_intercom_app_disabled_check",
+        intercom_root / "app.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(intercom_root))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(intercom_root))
+
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        asyncio.run(module.main())

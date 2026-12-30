@@ -2,6 +2,18 @@
 
 # Temporarily commented out pending future RTC/WebRTC optimization.
 # This module intentionally exposes no public symbols until re-enabled.
+# Restoration anchor (files to uncomment/restore together):
+#   - src/watcherobot/application/rtc.py
+#   - src/watcherobot/application/__init__.py
+#   - src/watcherobot/application/context.py
+#   - src/watcherobot/application/transport.py
+#   - src/watcherobot/desktop_session.py
+#   - src/watcherobot/robot.py
+#   - src/watcherobot/bundled-apps.json
+#   - examples/sdk_media_lab/{app.py,service.py,app.json,README.md,web/index.html,web/app.js}
+#   - examples/robot_intercom/{app.py,README.md} & examples/README.md
+#   - tests/application/{test_rtc.py,test_rtc_disabled.py,test_transport.py}
+#   - tests/{test_bundled_apps.py,test_robot_intercom.py,test_sdk_media_lab.py,js/test_rtc_scene_integration.mjs}
 __all__: list[str] = []
 
 # """Application-owned control surface for Watcher peer-to-peer RTC sessions."""
