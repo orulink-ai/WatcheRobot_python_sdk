@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import socket
 import sys
 from collections.abc import Awaitable, Callable, Sequence
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from watcherobot.runtime.daemon import udp_socket
 from watcherobot.runtime.daemon.pairing.protocol import PairAccept, encode_udp_message
 from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingSession,
@@ -104,6 +108,41 @@ def lan(
     )
 
 
+@pytest.mark.parametrize("failure", [ctypes.ArgumentError, TypeError, OSError])
+def test_windows_adapter_lookup_failure_keeps_source_binding(monkeypatch, failure) -> None:
+    api = Mock()
+    api.ConvertInterfaceAliasToLuid.side_effect = failure("unsupported alias")
+    monkeypatch.setattr(udp_socket, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api), raising=False)
+    sock = Mock(spec=socket.socket)
+    udp_socket.select_windows_ipv4_interface(sock, "以太网")
+    api.ConvertInterfaceAliasToLuid.assert_called_once()
+    sock.setsockopt.assert_not_called()
+    sock.close.assert_not_called()
+
+
+@pytest.mark.parametrize("alias", ["以太网", "Clash Meta"])
+def test_windows_adapter_alias_selects_network_order_index(monkeypatch, alias) -> None:
+    def to_luid(name, out):
+        assert name.value == alias
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_uint64))[0] = 1234
+        return 0
+
+    def to_index(luid, out):
+        assert ctypes.cast(luid, ctypes.POINTER(ctypes.c_uint64))[0] == 1234
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_uint32))[0] = 0x1234
+        return 0
+
+    api = Mock()
+    api.ConvertInterfaceAliasToLuid.side_effect = to_luid
+    api.ConvertInterfaceLuidToIndex.side_effect = to_index
+    monkeypatch.setattr(udp_socket, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api), raising=False)
+    sock = Mock(spec=socket.socket)
+    udp_socket.select_windows_ipv4_interface(sock, alias)
+    sock.setsockopt.assert_called_once_with(socket.IPPROTO_IP, 31, b"\x00\x00\x12\x34")
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows IP_UNICAST_IF")
 def test_windows_pairing_sockets_pin_each_available_adapter_without_sending() -> None:
     async def scenario() -> None:
@@ -120,7 +159,7 @@ def test_windows_pairing_sockets_pin_each_available_adapter_without_sending() ->
                 assert channel._transport is not None
                 sock = channel._transport.get_extra_info("socket")
                 # Winsock returns the index in host order, unlike setsockopt.
-                index = sock.getsockopt(socket.IPPROTO_IP, 31)
+                index = sock.getsockopt(socket.IPPROTO_IP, udp_socket.IP_UNICAST_IF)
                 assert index in dict(socket.if_nameindex())
                 indices[interface.interface_name] = index
             finally:

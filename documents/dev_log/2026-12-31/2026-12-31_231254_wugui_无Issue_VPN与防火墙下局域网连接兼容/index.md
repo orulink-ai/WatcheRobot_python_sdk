@@ -50,3 +50,9 @@
 - [PR #200](https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/200) 复核了计数与故障恢复。现有 refresh_channels 在通道恢复或接口移除后会清除错误。已用失败后恢复和移除断言验证。查验 collect_lan_interfaces 的既有前缀过滤逻辑，/31 和 /32 没有进入广播发现集合，本次不改网络范围。
 - Red：对回环 UDP 通道调度延迟的 error_received，刷新前 failed_interfaces 预期 1，实际 0。Green：合并本轮绑定与发送失败和等待重建的异常通道，按接口去重，保留原恢复策略。异步回调不能可靠区分收发方向，不推断具体原因。更新[控制协议](../../../../docs/contracts/daemon-control-protocol.md)说明计数边界。
 - 首轮修复 9a2282f 的 SDK 全量 2633 通过、64 跳过，双区域回环模拟通过。此次补测两组 UDP 23 通过、1 项 Windows 专属跳过，mypy 147 文件无错误。已核对 diff，未修改业务路由，尚无 Windows Proactor 实机复测。配套桌面 [PR #291](https://github.com/orulink-ai/WatcheRobot_client/pull/291) 已合入 dev 72b3aa57。
+
+### 2027-01-01 00:19:41 +0800｜orulink-wugui / Codex｜Windows 接口选择失败降级
+
+- PR #200 第二次复核。73fdc72 的 SDK 全量 2634 项通过、64 项跳过，运行时 514 项通过、6 项跳过。macOS 回环 UDP 实际触发 EMSGSIZE 后同一套接字收发正常。
+- Red：模拟 Win32 别名转换抛出 ctypes.ArgumentError 或 TypeError，二者均逃逸，可能终止后台发现。Green：声明别名、LUID、接口索引的参数与返回类型，绑定失败时沿用原源地址。额外验证本地化网卡名、隧道别名及网络字节序，UDP 两组 28 通过、Windows 专属 1 跳过。mypy 147 个文件通过。已核对 diff 及 git diff --check。
+- 明确 Windows Proactor 的发送入队与异步回调时序。延迟错误仍按未知方向的异常通道处理，下一次刷新重建。Windows 真机验收需复核 failed_interfaces、unicast_probe 和真实网卡索引。此轮仅使用模拟 Win32 API，未修改业务路由或授权。配套 WatcheRobot_client #291 已合入 dev 72b3aa57。
