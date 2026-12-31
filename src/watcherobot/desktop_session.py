@@ -46,8 +46,7 @@ class DesktopRobotSession:
         self.animation_ids: tuple[str, ...] = ()
         self.device_info: dict[str, Any] = {}
         self.resource_baseline: dict[str, Any] = {}
-        # Temporarily disabled pending future RTC/WebRTC optimization:
-        # self.resource_rtc_baseline: dict[str, Any] = {}
+        self.resource_rtc_baseline: dict[str, Any] = {}
         self.resource_snapshot: dict[str, Any] = {}
         self.resource_history: list[dict[str, Any]] = []
         self._loop: asyncio.AbstractEventLoop | None = None

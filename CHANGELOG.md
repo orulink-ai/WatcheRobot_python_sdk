@@ -2,7 +2,9 @@
 
 ## [Unreleased] - 待发布
 
-- **破坏性变更（暂已停用）**：暂时注释停用 SDK RTC / WebRTC 对外接口（`watcherobot.application.ApplicationRtc`、`RTC_PROTOCOL`、`RTC_AUDIO_CAPABILITY`、`RTC_VIDEO_CAPABILITY`、`RtcSessionRejectedError`、`ApplicationContext.rtc`、`WatcheRobot.resource_rtc_baseline`），待后续专项优化后恢复；内置测试台（`sdk-test-bench`）同步隐藏 RTC 面板与 `/api/rtc/*`、`/api/video/*`、`/api/diagnostics/rtc-*` 路由并移出 wheel 中 19 个 RTC 专用前端资源；`examples/robot_intercom` 暂不可用（PR #197）。
+- **试验版本（Experimental）**：重新启用 SDK 核心 RTC / WebRTC 编程接口（`watcherobot.application.ApplicationRtc`、`RTC_PROTOCOL`、`RTC_AUDIO_CAPABILITY`、`RTC_VIDEO_CAPABILITY`、`RtcSessionRejectedError`、`ApplicationContext.rtc`、`WatcheRobot.resource_rtc_baseline`），并明确标注为 **Experimental（试验版本）** 供受管全双工应用使用；内置测试台（`sdk-test-bench`）继续保持隐藏 RTC 面板与 `/api/rtc/*`、`/api/video/*`、`/api/diagnostics/rtc-*` 路由并排除 wheel 中 19 个 RTC 前端资源，`examples/robot_intercom` 暂保持未启用。
+- 新增丝滑对话表情、LOOI 双眼型（`design09` / `minimal`）、端侧人脸追踪与硬件 DAC 音量控制（`ctrl.audio.volume`）公开 SDK 领域接口（PR #198）。
+- 历史记录：PR #197 曾暂时注释停用上述 SDK RTC 接口并收口内置测试台打包清单，现核心 `ctx.rtc` 接口已按试验版本恢复启用。
 
 ## [0.1.23] - 待发布
 

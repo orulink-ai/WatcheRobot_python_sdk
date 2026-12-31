@@ -1,4 +1,4 @@
-"""Regression tests ensuring RTC / WebRTC surfaces are temporarily disabled."""
+"""Regression tests for Experimental SDK core RTC + hidden built-in demo RTC surfaces."""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ ROOT = Path(__file__).resolve().parents[2]
 BUNDLED_APPS_JSON = ROOT / "src" / "watcherobot" / "bundled-apps.json"
 MEDIA_LAB_ROOT = ROOT / "examples" / "sdk_media_lab"
 
-DISABLED_RTC_EXPORTS = (
+EXPERIMENTAL_RTC_EXPORTS = (
     "ApplicationRtc",
     "RTC_PROTOCOL",
     "RTC_AUDIO_CAPABILITY",
     "RTC_VIDEO_CAPABILITY",
     "RtcSessionRejectedError",
 )
+DISABLED_RTC_EXPORTS = EXPERIMENTAL_RTC_EXPORTS
 
 EXCLUDED_RTC_BUNDLED_FILES = {
     "web/RNNOISE-LICENSE.txt",
@@ -84,24 +85,27 @@ def _load_media_lab_service_module():
     return module
 
 
-@pytest.mark.parametrize("symbol", DISABLED_RTC_EXPORTS)
-def test_application_package_does_not_export_rtc_symbols(symbol: str) -> None:
-    assert not hasattr(application_pkg, symbol)
-    assert symbol not in application_pkg.__all__
+@pytest.mark.parametrize("symbol", EXPERIMENTAL_RTC_EXPORTS)
+def test_application_package_exports_experimental_rtc_symbols(symbol: str) -> None:
+    assert hasattr(application_pkg, symbol)
+    assert symbol in application_pkg.__all__
 
 
-@pytest.mark.parametrize("symbol", DISABLED_RTC_EXPORTS)
-def test_application_rtc_module_does_not_expose_symbols(symbol: str) -> None:
-    assert not hasattr(application_rtc_mod, symbol)
+@pytest.mark.parametrize("symbol", EXPERIMENTAL_RTC_EXPORTS)
+def test_application_rtc_module_exposes_experimental_symbols(symbol: str) -> None:
+    assert hasattr(application_rtc_mod, symbol)
+    assert "Experimental" in (application_rtc_mod.__doc__ or "")
 
 
-def test_application_context_does_not_expose_rtc_attribute() -> None:
+def test_application_context_exposes_experimental_rtc_attribute() -> None:
     context = ApplicationContext(app_id="test_app", transport=_MinimalTransportStub())  # type: ignore[arg-type]
-    assert not hasattr(context, "rtc")
+    assert isinstance(context.rtc, application_rtc_mod.ApplicationRtc)
+    assert "Experimental" in (application_rtc_mod.ApplicationRtc.__doc__ or "")
 
 
-def test_robot_does_not_expose_resource_rtc_baseline() -> None:
-    assert not hasattr(WatcheRobot, "resource_rtc_baseline")
+def test_robot_exposes_experimental_resource_rtc_baseline() -> None:
+    assert hasattr(WatcheRobot, "resource_rtc_baseline")
+    assert "Experimental" in (WatcheRobot.resource_rtc_baseline.__doc__ or "")
 
 
 def test_bundled_sdk_test_bench_excludes_rtc_frontend_assets() -> None:

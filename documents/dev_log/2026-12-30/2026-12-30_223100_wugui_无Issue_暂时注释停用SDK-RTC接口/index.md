@@ -133,3 +133,7 @@ SDK 当前通过 `watcherobot.application.rtc`（`ApplicationRtc`、`context.rtc
 ## 历史关联与遗留事项
 
 - 遗留事项：当前为短期屏蔽方案；后续重新优化并启用 RTC 时，需取消对应注释、恢复 `bundled-apps.json` 中的 19 个前端资源清单及 `pytest.mark.skip` / `test.skip` 用例，并移除或更新 `tests/application/test_rtc_disabled.py`。
+
+## 后续变更
+
+- 2026-12-31｜KID｜部分替代｜[以试验版本恢复 SDK 核心 RTC 接口](../../2026-12-31/2026-12-31_171500_KID_无Issue_以试验版本恢复SDK核心RTC接口/index.md)：在 `WatcheRobot_esp32` PR #432 完成 DesktopLink 全双工抗抖动优化后，按产品决策将 SDK 核心编程接口（`ApplicationRtc`、`ApplicationContext.rtc`、`WatcheRobot.resource_rtc_baseline`）以 **Experimental（试验版本）** 恢复启用，供受管全双工应用使用；本档案中关于隐藏 `examples/sdk_media_lab` 面板、移出 `bundled-apps.json` 19 个前端资源与停用 `examples/robot_intercom` 的结论继续适用。

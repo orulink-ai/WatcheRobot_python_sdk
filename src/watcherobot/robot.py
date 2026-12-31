@@ -1116,12 +1116,11 @@ class WatcheRobot:
 
         return dict(getattr(self._transport, "resource_baseline", {}))
 
-    # Temporarily disabled pending future RTC/WebRTC optimization:
-    # @property
-    # def resource_rtc_baseline(self) -> dict[str, Any]:
-    #     """Return the resource snapshot captured before the latest RTC start."""
-    #
-    #     return dict(getattr(self._transport, "resource_rtc_baseline", {}))
+    @property
+    def resource_rtc_baseline(self) -> dict[str, Any]:
+        """Experimental (试验版本): return the resource snapshot captured before the latest RTC start."""
+
+        return dict(getattr(self._transport, "resource_rtc_baseline", {}))
 
     @property
     def resource_history(self) -> list[dict[str, Any]]:
