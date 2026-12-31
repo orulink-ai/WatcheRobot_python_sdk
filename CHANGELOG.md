@@ -1,5 +1,9 @@
 # 更新日志
 
+## [0.1.24] - 待发布
+
+- 开发对话指令：发布 0.1.24 稳定版（PR #200 改进 VPN 和多网卡环境下的局域网发现、按设备和绑定凭证隔离重试地址、完善 UDP 诊断与 Windows 兼容性；PR #198 新增对话表情、LOOI 眼型、人脸追踪和硬件音量控制接口；PR #199 恢复试验性 RTC 核心接口）
+
 ## [Unreleased] - 待发布
 
 - **试验版本（Experimental）**：重新启用 SDK 核心 RTC / WebRTC 编程接口（`watcherobot.application.ApplicationRtc`、`RTC_PROTOCOL`、`RTC_AUDIO_CAPABILITY`、`RTC_VIDEO_CAPABILITY`、`RtcSessionRejectedError`、`ApplicationContext.rtc`、`WatcheRobot.resource_rtc_baseline`），并明确标注为 **Experimental（试验版本）** 供受管全双工应用使用；内置测试台（`sdk-test-bench`）继续保持隐藏 RTC 面板与 `/api/rtc/*`、`/api/video/*`、`/api/diagnostics/rtc-*` 路由并排除 wheel 中 19 个 RTC 前端资源，`examples/robot_intercom` 暂保持未启用。
