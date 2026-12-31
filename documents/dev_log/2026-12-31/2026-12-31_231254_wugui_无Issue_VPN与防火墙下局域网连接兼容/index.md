@@ -30,3 +30,17 @@
 
 - 用户要求把两端修改推送到新功能分支。从开发分支 fix/lan-vpn-connectivity-1231 转至 feat/lan-vpn-connectivity，目标 main。配套 WatcheRobot_client 同名分支，目标 dev。通过控制接口提供网卡信息，保持旧客户端兼容。
 - 复核范围为发现与定向重试、Windows 网卡选择、诊断合同、测试和本档案。提交前针对配对重新运行 29 项测试，全部通过。两端未发布，真实外部环境验收限制仍如前述。
+
+### 2026-12-31 23:59:45 +0800｜orulink-wugui / Codex｜macOS 双区域验收
+
+- SDK a3896b0e，桌面 e3fa13da。macOS arm64 上原 Daemon 为其他工作树的 0.1.21。经允许短暂断开，使用本分支 0.1.23 分别冷启动海外、国内、海外。保留系统代理及隧道，三次均观察到 device.lan 报告 2 个局域网接口、3 个 UDP 通道、0 个失败。无 Application 运行。
+- 使用 Python 3.12 隔离环境。离线缓存缺少 hatchling，联网安装本地 SDK 测试依赖后运行 python -m pytest -q，按进度标记统计 2631 项通过、63 项跳过，无失败。另跑 test_pairing_udp_interfaces、test_pairing_reunite_udp、test_daemon_reunite_runtime 三组，34 项通过，1 项跳过。
+- 按 test_daemon_reunite_runtime 的临时绑定存储和回环接口分别模拟 CN 和 GLOBAL。每个区域使用独立测试凭证。设备前两轮保持静默，模拟时钟每轮推进 10.1 秒并检查 reunite_unavailable 与账号会话释放。第三轮通过回环 UDP 应答和 WebSocket 握手，收到 sys.ack，设备在线。将实际状态序列回放给桌面测试中的账号逻辑。ESP32 c838a779 的 lan_pairing 两组主机测试通过，CJSON_DIR 使用 desktop-link 项目的依赖目录。
+- 海外两次连接原机器人。第二次从运行时就绪至上线约 22.3 秒，中间一次发现超时，收到有效 UDP 回应至连接成功约 0.19 秒。国内账号目标不同，用户确认其已连接另一台电脑。发现超时与固件占用时静默的实现一致，单凭超时不能确定原因。未抢占连接，国内空闲真机和 VPN 开关对照仍未验收。仅验证，未修改实现，不适用新功能 TDD，未提交或发布。
+
+### 2027-01-01 00:09:57 +0800｜orulink-wugui / Codex｜合入前审查与发送失败回归
+
+- 审查范围为 main 97d8137 至 a3896b0 的连接变更。配套桌面 feat/lan-vpn-connectivity 的 e3fa13da 及后续审查修复，使用可选 device.lan 诊断。没有调整业务路由或设备占用策略。
+- Red：在 [配对 UDP 测试](../../../../tests/runtime/test_pairing_udp_interfaces.py) 模拟 asyncio 在 sendto 返回前调用 error_received。广播和定向发送被拒两项都失败，failed_interfaces 预期 1、实际 0。原逻辑还把仍可接收的通道标记为需要重建。
+- Green：发送期间的同步 OSError 交还对应发送路径处理，单播和广播独立记录结果。异步接收故障保留原重建策略。两个新增用例均通过。三组 UDP 与账号回连测试 36 通过、1 项 Windows 专属跳过。mypy 检查 147 个源文件通过。未进行其他重构。
+- 提交前核对差异及 git diff --check，完整 SDK 回归正在运行。尚未验证本次修正在 Windows 真机上的效果，未发布。

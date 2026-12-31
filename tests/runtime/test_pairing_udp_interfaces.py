@@ -632,6 +632,53 @@ def test_create_udp_socket_suppresses_sync_winerror_10054_before_proactor_recvfr
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("deny_broadcast", [True, False])
+def test_inline_udp_send_error_keeps_the_other_discovery_path(deny_broadcast: bool) -> None:
+    async def scenario() -> None:
+        wifi = lan("Wi-Fi", "192.168.1.20", "192.168.1.255")
+        session = make_session()
+        opened = []
+
+        async def factory(interface, port, handler):
+            channel = PairingUdpChannel(interface=interface, datagram_handler=handler)
+
+            class Transport(asyncio.DatagramTransport):
+                def get_extra_info(self, name, default=None):
+                    return (interface.local_ip, port) if name == "sockname" else default
+
+                def is_closing(self):
+                    return False
+
+                def sendto(self, data, addr=None):
+                    # asyncio can report a synchronous send failure via the protocol.
+                    if (addr[0] == interface.broadcast_ip) == deny_broadcast:
+                        channel.error_received(PermissionError("blocked by adapter"))
+
+                def close(self):
+                    pass
+
+            channel.connection_made(Transport())
+            opened.append(channel)
+            return channel
+
+        service = PairingUdpService(
+            session=session, interface_provider=lambda: (wifi,), channel_factory=factory,
+        )
+        await service.start()
+        try:
+            session.start_pairing(pairing_code="123456", target_mode="python_sdk", websocket_port=8765, now=10.0)
+            service.activate(peer_ip="192.168.1.21")
+            for _ in range(2):
+                assert await service.broadcast_once()
+                assert service.lan_diagnostics()["failed_interfaces"] == 1
+                assert service.lan_diagnostics()["unicast_probe"] is deny_broadcast
+            assert len(opened) == 1 and opened[0].is_healthy
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
 def test_pairing_udp_channel_error_received_marks_channel_unhealthy() -> None:
     async def scenario() -> None:
         loopback = lan("Loopback", "127.0.0.1", "127.255.255.255", netmask="255.0.0.0")

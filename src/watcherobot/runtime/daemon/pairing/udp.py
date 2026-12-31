@@ -195,6 +195,8 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         self._transport: asyncio.DatagramTransport | None = None
         self._receive_tasks: set[asyncio.Task[bool]] = set()
         self._receive_failed = False
+        self._sending = False
+        self._send_error: OSError | None = None
 
     @classmethod
     async def open(
@@ -251,6 +253,11 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         self._transport = None
 
     def error_received(self, exc: Exception) -> None:
+        # Some asyncio transports report sendto errors inline instead of
+        # raising. A rejected destination does not break the receive loop.
+        if self._sending and isinstance(exc, OSError):
+            self._send_error = exc
+            return
         self._receive_failed = True
         _LOGGER.warning(
             "Pairing UDP channel error interface=%s local=%s error=%s",
@@ -275,23 +282,27 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         task.add_done_callback(self._receive_tasks.discard)
 
     def send_broadcast(self, data: bytes) -> None:
-        transport = self._transport
-        if transport is None:
-            raise RuntimeError("pairing UDP channel is not running")
-        transport.sendto(
-            data,
-            (self.interface.broadcast_ip, PAIRING_UDP_PORT),
-        )
+        self._send(data, (self.interface.broadcast_ip, PAIRING_UDP_PORT))
 
     def send_unicast(
         self,
         data: bytes,
         address: tuple[str, int],
     ) -> None:
+        self._send(data, address)
+
+    def _send(self, data: bytes, address: tuple[str, int]) -> None:
         transport = self._transport
         if transport is None:
             raise RuntimeError("pairing UDP channel is not running")
-        transport.sendto(data, address)
+        self._sending = True
+        try:
+            transport.sendto(data, address)
+            if self._send_error is not None:
+                raise self._send_error
+        finally:
+            self._sending = False
+            self._send_error = None
 
     def close(self) -> None:
         for task in tuple(self._receive_tasks):
@@ -591,6 +602,7 @@ class PairingUdpService:
                 try:
                     channel.send_unicast(interface_datagram, (target_peer_ip, PAIRING_UDP_PORT))
                 except (OSError, RuntimeError) as exc:
+                    self._channel_errors[interface] = str(exc)
                     self._emit_event(
                         "Pairing UDP unicast failed "
                         f"(peer={target_peer_ip}, error={exc})",
