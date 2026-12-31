@@ -110,6 +110,13 @@ class DevicePairingSession:
     def account_device_id(self) -> str | None:
         return self._account_device_id
 
+    @property
+    def account_retry_scope(self) -> tuple[str, bytes] | None:
+        """Process-local binding identity for discovery hints, never part of snapshots."""
+        if self._account_device_id is None or self._account_key_digest is None:
+            return None
+        return self._account_device_id, self._account_key_digest
+
     def matches_account_credential(self, device_id: str, link_key: str) -> bool:
         return (
             self._account_device_id == device_id

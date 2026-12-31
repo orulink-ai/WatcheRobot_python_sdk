@@ -6,11 +6,12 @@ import asyncio
 import ipaddress
 import inspect
 import logging
+import re
 import socket
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 from watcherobot.runtime.daemon.pairing.protocol import (
@@ -33,7 +34,7 @@ from watcherobot.runtime.daemon.port_diagnostics import (
     classify_port_bind_error,
     diagnose_port_conflict,
 )
-from watcherobot.runtime.daemon.udp_socket import create_udp_socket
+from watcherobot.runtime.daemon.udp_socket import create_udp_socket, select_windows_ipv4_interface
 
 
 PAIRING_UDP_PORT = 37021
@@ -56,6 +57,26 @@ class PairingUdpInterface:
     local_ip: str
     netmask: str
     broadcast_ip: str
+
+    @property
+    def tunnel_hint(self) -> bool:
+        # A hint only: a VPN or bridged adapter may be the only usable path.
+        return self.local_ip.startswith(("198.18.", "198.19.")) or bool(
+            re.search(r"(?:^|[\s_-])(?:utun|tun|tap|vpn|wireguard|tailscale|wintun|clash|meta|wg)(?:\d+|\b|_)",
+                      self.interface_name, re.IGNORECASE)
+        )
+
+    def contains_peer(self, peer: ipaddress.IPv4Address) -> bool:
+        network = ipaddress.IPv4Interface(f"{self.local_ip}/{self.netmask}").network
+        return peer in network and peer not in (network.network_address, network.broadcast_address)
+
+
+@dataclass(frozen=True)
+class _AccountPeer:
+    scope: tuple[str, bytes] = field(repr=False)
+    interface: PairingUdpInterface
+    ip: str
+    expires_at: float
 
 
 DatagramHandler = Callable[
@@ -174,6 +195,8 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         self._transport: asyncio.DatagramTransport | None = None
         self._receive_tasks: set[asyncio.Task[bool]] = set()
         self._receive_failed = False
+        self._sending = False
+        self._send_error: OSError | None = None
 
     @classmethod
     async def open(
@@ -189,6 +212,7 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         loop = asyncio.get_running_loop()
         sock = create_udp_socket((interface.local_ip, port), allow_broadcast=True)
         try:
+            select_windows_ipv4_interface(sock, interface.interface_name)
             transport, _ = await loop.create_datagram_endpoint(
                 lambda: protocol,
                 sock=sock,
@@ -229,6 +253,11 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         self._transport = None
 
     def error_received(self, exc: Exception) -> None:
+        # Some asyncio transports report sendto errors inline instead of
+        # raising. A rejected destination does not break the receive loop.
+        if self._sending and isinstance(exc, OSError):
+            self._send_error = exc
+            return
         self._receive_failed = True
         _LOGGER.warning(
             "Pairing UDP channel error interface=%s local=%s error=%s",
@@ -253,23 +282,27 @@ class PairingUdpChannel(asyncio.DatagramProtocol):
         task.add_done_callback(self._receive_tasks.discard)
 
     def send_broadcast(self, data: bytes) -> None:
-        transport = self._transport
-        if transport is None:
-            raise RuntimeError("pairing UDP channel is not running")
-        transport.sendto(
-            data,
-            (self.interface.broadcast_ip, PAIRING_UDP_PORT),
-        )
+        self._send(data, (self.interface.broadcast_ip, PAIRING_UDP_PORT))
 
     def send_unicast(
         self,
         data: bytes,
         address: tuple[str, int],
     ) -> None:
+        self._send(data, address)
+
+    def _send(self, data: bytes, address: tuple[str, int]) -> None:
         transport = self._transport
         if transport is None:
             raise RuntimeError("pairing UDP channel is not running")
-        transport.sendto(data, address)
+        self._sending = True
+        try:
+            transport.sendto(data, address)
+            if self._send_error is not None:
+                raise self._send_error
+        finally:
+            self._sending = False
+            self._send_error = None
 
     def close(self) -> None:
         for task in tuple(self._receive_tasks):
@@ -327,6 +360,8 @@ class PairingUdpService:
         self._channel_errors: dict[PairingUdpInterface, str] = {}
         self._broadcast_task: asyncio.Task[None] | None = None
         self._selected_interface: PairingUdpInterface | None = None
+        self._account_hint: _AccountPeer | None = None
+        self._unicast_probe = False
         self._target_peer_ip: str | None = None
         self._last_receive_context: dict[str, str] | None = None
         self._refresh_lock = asyncio.Lock()
@@ -343,7 +378,22 @@ class PairingUdpService:
 
     @property
     def active_interfaces(self) -> tuple[PairingUdpInterface, ...]:
-        return tuple(self._channels)
+        return tuple(sorted(self._channels, key=lambda item: item.tunnel_hint))
+
+    def lan_diagnostics(self) -> dict[str, object]:
+        # Late transport errors have no reliable send/receive attribution.
+        # Report the affected interface until refresh replaces the channel.
+        failed = set(self._channel_errors)
+        failed.update(
+            nic for nic, channel in self._channels.items()
+            if not getattr(channel, "is_healthy", True)
+        )
+        return {
+            "lan_interfaces": sum(not nic.tunnel_hint for nic in self._channels),
+            "udp_interfaces": len(self._channels),
+            "failed_interfaces": len(failed),
+            "unicast_probe": self._unicast_probe,
+        }
 
     @property
     def channel_errors(self) -> Mapping[PairingUdpInterface, str]:
@@ -379,6 +429,8 @@ class PairingUdpService:
                 await task
         self._close_all_channels()
         self._channel_errors.clear()
+        self._account_hint = None
+        self._unicast_probe = False
         self._selected_interface = None
         self._target_peer_ip = None
         self._running = False
@@ -403,6 +455,8 @@ class PairingUdpService:
             for interface in stale:
                 channel = self._channels.pop(interface)
                 channel.close()
+                if self._account_hint and self._account_hint.interface == interface:
+                    self._account_hint = None
                 if self._selected_interface == interface:
                     self._selected_interface = None
                 self._emit_event(
@@ -487,6 +541,9 @@ class PairingUdpService:
             DevicePairingState.RECONNECTING,
         }:
             raise PairingSessionError("invalid_state_transition")
+        if self._session.state is DevicePairingState.DISCOVERING:
+            self._selected_interface = None
+        self._unicast_probe = False
         if peer_ip is not None:
             try:
                 parsed_peer = ipaddress.IPv4Address(peer_ip)
@@ -508,6 +565,19 @@ class PairingUdpService:
                 name="daemon-pairing-udp-broadcast",
             )
 
+    def _probe_target(self) -> tuple[PairingUdpChannelContract | None, str | None]:
+        scope = self._session.account_retry_scope
+        if not self._session.account_device_id and self._target_peer_ip:
+            return self._channel_for_peer(self._target_peer_ip), self._target_peer_ip
+        # An account response is only a short-lived destination hint. The new
+        # request is signed for the original adapter and authenticated as usual.
+        hint = self._account_hint
+        if hint and (self._clock() >= hint.expires_at or hint.scope != scope):
+            self._account_hint = None
+        elif hint:
+            return self._channels.get(hint.interface), hint.ip
+        return None, None
+
     async def broadcast_once(self) -> bool:
         request = self._session.current_request
         if (
@@ -526,20 +596,39 @@ class PairingUdpService:
         account_scan = self._session.account_device_id is not None
         datagram = None if account_scan else encode_udp_message(request)
         sent = False
-        for interface, channel in tuple(self._channels.items()):
+        self._unicast_probe = False
+        target_channel, target_peer_ip = self._probe_target()
+        for interface in self.active_interfaces:
+            channel = self._channels[interface]
             interface_datagram = datagram
             if interface_datagram is None:
                 interface_datagram = encode_udp_message(
                     self._session.account_request_for_interface(interface.local_ip),
                 )
+            if channel is target_channel and target_peer_ip:
+                try:
+                    channel.send_unicast(interface_datagram, (target_peer_ip, PAIRING_UDP_PORT))
+                except (OSError, RuntimeError) as exc:
+                    self._channel_errors[interface] = str(exc)
+                    self._emit_event(
+                        "Pairing UDP unicast failed "
+                        f"(peer={target_peer_ip}, error={exc})",
+                        warning=True,
+                    )
+                else:
+                    self._unicast_probe = True
+                    sent = True
             try:
                 channel.send_broadcast(interface_datagram)
             except (OSError, RuntimeError) as exc:
                 self._channel_errors[interface] = str(exc)
-                channel.close()
-                self._channels.pop(interface, None)
-                if self._selected_interface == interface:
-                    self._selected_interface = None
+                # Broadcast may be prohibited even though directed UDP works.
+                # Keep the receiving socket alive for the pending reply.
+                if channel is not target_channel or not self._unicast_probe:
+                    channel.close()
+                    self._channels.pop(interface, None)
+                    if self._selected_interface == interface:
+                        self._selected_interface = None
                 self._emit_event(
                     "Pairing UDP broadcast failed "
                     f"(interface={interface.interface_name}, "
@@ -550,23 +639,6 @@ class PairingUdpService:
                 )
                 continue
             sent = True
-        target_peer_ip = self._target_peer_ip
-        if target_peer_ip is not None and datagram is not None:
-            target_channel = self._channel_for_peer(target_peer_ip)
-            if target_channel is not None:
-                try:
-                    target_channel.send_unicast(
-                        datagram,
-                        (target_peer_ip, PAIRING_UDP_PORT),
-                    )
-                except (OSError, RuntimeError) as exc:
-                    self._emit_event(
-                        "Pairing UDP unicast failed "
-                        f"(peer={target_peer_ip}, error={exc})",
-                        warning=True,
-                    )
-                else:
-                    sent = True
         return sent
 
     async def handle_datagram(
@@ -600,6 +672,9 @@ class PairingUdpService:
                     now=self._clock(),
                     local_ip=interface.local_ip if interface is not None else None,
                 )
+                scope = self._session.account_retry_scope
+                if scope and interface and interface.contains_peer(ipaddress.IPv4Address(address[0])):
+                    self._account_hint = _AccountPeer(scope, interface, address[0], self._clock() + 300)
                 self._selected_interface = interface
                 self._record_receive_context(address[0], interface)
             elif isinstance(message, PairBusy):
@@ -635,6 +710,11 @@ class PairingUdpService:
         peer_ip = self._session.expected_peer_ip
         expired = self._session.expire(now=self._clock())
         if expired:
+            self._emit_event(
+                f"Device pairing expired (reason={self._session.snapshot()['last_error']}, "
+                f"network={self.lan_diagnostics()})",
+                warning=True,
+            )
             self._send_cancel_message(
                 cancel_message,
                 peer_ip,
@@ -730,12 +810,9 @@ class PairingUdpService:
             peer = ipaddress.IPv4Address(peer_ip)
         except ipaddress.AddressValueError:
             return None
-        for interface, channel in self._channels.items():
-            network = ipaddress.IPv4Interface(
-                f"{interface.local_ip}/{interface.netmask}"
-            ).network
-            if peer in network:
-                return channel
+        for interface in self.active_interfaces:
+            if interface.contains_peer(peer):
+                return self._channels[interface]
         return None
 
     def _close_all_channels(self) -> None:

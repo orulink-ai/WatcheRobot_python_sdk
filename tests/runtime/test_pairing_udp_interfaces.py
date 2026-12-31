@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import socket
+import sys
 from collections.abc import Awaitable, Callable, Sequence
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from watcherobot.runtime.daemon import udp_socket
 from watcherobot.runtime.daemon.pairing.protocol import PairAccept, encode_udp_message
 from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingSession,
@@ -101,6 +106,97 @@ def lan(
         netmask=netmask,
         broadcast_ip=broadcast_ip,
     )
+
+
+@pytest.mark.parametrize("failure", [ctypes.ArgumentError, TypeError, OSError])
+def test_windows_adapter_lookup_failure_keeps_source_binding(monkeypatch, failure) -> None:
+    api = Mock()
+    api.ConvertInterfaceAliasToLuid.side_effect = failure("unsupported alias")
+    monkeypatch.setattr(udp_socket, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api), raising=False)
+    sock = Mock(spec=socket.socket)
+    udp_socket.select_windows_ipv4_interface(sock, "以太网")
+    api.ConvertInterfaceAliasToLuid.assert_called_once()
+    sock.setsockopt.assert_not_called()
+    sock.close.assert_not_called()
+
+
+@pytest.mark.parametrize("alias", ["以太网", "Clash Meta"])
+def test_windows_adapter_alias_selects_network_order_index(monkeypatch, alias) -> None:
+    def to_luid(name, out):
+        assert name.value == alias
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_uint64))[0] = 1234
+        return 0
+
+    def to_index(luid, out):
+        assert ctypes.cast(luid, ctypes.POINTER(ctypes.c_uint64))[0] == 1234
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_uint32))[0] = 0x1234
+        return 0
+
+    api = Mock()
+    api.ConvertInterfaceAliasToLuid.side_effect = to_luid
+    api.ConvertInterfaceLuidToIndex.side_effect = to_index
+    monkeypatch.setattr(udp_socket, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api), raising=False)
+    sock = Mock(spec=socket.socket)
+    udp_socket.select_windows_ipv4_interface(sock, alias)
+    sock.setsockopt.assert_called_once_with(socket.IPPROTO_IP, 31, b"\x00\x00\x12\x34")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows IP_UNICAST_IF")
+def test_windows_pairing_sockets_pin_each_available_adapter_without_sending() -> None:
+    async def scenario() -> None:
+        async def receive(_data: bytes, _address: tuple[str, int]) -> bool:
+            return False
+
+        interfaces = collect_lan_interfaces()
+        if not interfaces:
+            pytest.skip("no active IPv4 adapter")
+        indices: dict[str, int] = {}
+        for interface in interfaces:
+            channel = await PairingUdpChannel.open(interface, 0, receive)
+            try:
+                assert channel._transport is not None
+                sock = channel._transport.get_extra_info("socket")
+                # Winsock returns the index in host order, unlike setsockopt.
+                index = sock.getsockopt(socket.IPPROTO_IP, udp_socket.IP_UNICAST_IF)
+                assert index in dict(socket.if_nameindex())
+                indices[interface.interface_name] = index
+            finally:
+                channel.close()
+        assert len(set(indices.values())) == len(indices)
+
+    asyncio.run(scenario())
+
+
+def test_lan_precedes_tunnel_for_overlapping_subnet_even_after_hotplug() -> None:
+    async def scenario() -> None:
+        tun = lan("A-VPN", "192.168.1.9", "192.168.1.255")
+        wifi = lan("Wi-Fi", "192.168.1.20", "192.168.1.255")
+        visible = [tun]
+        factory = FakeChannelFactory()
+        session = make_session()
+        service = PairingUdpService(session=session, interface_provider=lambda: tuple(visible),
+                                    channel_factory=factory, clock=lambda: 1.0)
+        await service.start()
+        try:
+            visible.append(wifi)
+            await service.refresh_channels()
+            session.start_pairing(pairing_code="123456", target_mode="desktop_link",
+                                  websocket_port=8765, now=1.0)
+            service.activate(peer_ip="192.168.1.42")
+            await service.broadcast_once()
+            assert factory.created[1].unicasts
+            assert not factory.created[0].unicasts
+            assert factory.created[0].broadcasts
+            assert service.lan_diagnostics()["lan_interfaces"] == 1
+            visible.remove(wifi)
+            await service.refresh_channels()
+            assert service.lan_diagnostics()["lan_interfaces"] == 0
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
 
 
 def test_collect_lan_interfaces_keeps_same_broadcast_on_distinct_interfaces() -> None:
@@ -403,11 +499,46 @@ def test_udp_service_reopens_channel_after_broadcast_failure() -> None:
         assert not await service.broadcast_once()
         assert factory.created[0].closed
         assert service.active_interfaces == ()
+        assert service.lan_diagnostics()["failed_interfaces"] == 1
 
         assert await service.broadcast_once()
+        assert service.lan_diagnostics()["failed_interfaces"] == 0
         assert len(factory.created) == 2
         assert len(factory.created[1].broadcasts) == 1
         await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_lan_diagnostics_track_async_failure_recovery_and_adapter_removal() -> None:
+    async def scenario() -> None:
+        loopback = lan("Loopback", "127.0.0.1", "127.255.255.255", netmask="255.0.0.0")
+        visible = [loopback]
+        channels: list[PairingUdpChannel] = []
+
+        async def factory(interface, port, handler):
+            channel = await PairingUdpChannel.open(interface, port, handler)
+            channels.append(channel)
+            return channel
+
+        service = PairingUdpService(
+            session=make_session(), port=0, interface_provider=lambda: visible, channel_factory=factory,
+        )
+        await service.start()
+        try:
+            for remove in (False, True):
+                asyncio.get_running_loop().call_soon(
+                    channels[-1].error_received, ConnectionResetError("delayed UDP error"),
+                )
+                await asyncio.sleep(0)
+                assert service.lan_diagnostics()["failed_interfaces"] == 1
+                if remove:
+                    visible.clear()
+                await service.refresh_channels()
+                assert service.lan_diagnostics()["failed_interfaces"] == 0
+                assert service.lan_diagnostics()["udp_interfaces"] == len(visible)
+        finally:
+            await service.stop()
 
     asyncio.run(scenario())
 
@@ -571,6 +702,53 @@ def test_create_udp_socket_suppresses_sync_winerror_10054_before_proactor_recvfr
                 transport.close()
             else:
                 sock.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("deny_broadcast", [True, False])
+def test_inline_udp_send_error_keeps_the_other_discovery_path(deny_broadcast: bool) -> None:
+    async def scenario() -> None:
+        wifi = lan("Wi-Fi", "192.168.1.20", "192.168.1.255")
+        session = make_session()
+        opened = []
+
+        async def factory(interface, port, handler):
+            channel = PairingUdpChannel(interface=interface, datagram_handler=handler)
+
+            class Transport(asyncio.DatagramTransport):
+                def get_extra_info(self, name, default=None):
+                    return (interface.local_ip, port) if name == "sockname" else default
+
+                def is_closing(self):
+                    return False
+
+                def sendto(self, data, addr=None):
+                    # asyncio can report a synchronous send failure via the protocol.
+                    if (addr[0] == interface.broadcast_ip) == deny_broadcast:
+                        channel.error_received(PermissionError("blocked by adapter"))
+
+                def close(self):
+                    pass
+
+            channel.connection_made(Transport())
+            opened.append(channel)
+            return channel
+
+        service = PairingUdpService(
+            session=session, interface_provider=lambda: (wifi,), channel_factory=factory,
+        )
+        await service.start()
+        try:
+            session.start_pairing(pairing_code="123456", target_mode="python_sdk", websocket_port=8765, now=10.0)
+            service.activate(peer_ip="192.168.1.21")
+            for _ in range(2):
+                assert await service.broadcast_once()
+                assert service.lan_diagnostics()["failed_interfaces"] == 1
+                assert service.lan_diagnostics()["unicast_probe"] is deny_broadcast
+            assert len(opened) == 1 and opened[0].is_healthy
+        finally:
+            await service.stop()
 
     asyncio.run(scenario())
 

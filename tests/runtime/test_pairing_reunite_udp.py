@@ -89,14 +89,14 @@ def start_scan(session: DevicePairingSession) -> None:
     )
 
 
-def make_accept(**overrides) -> LinkReuniteAccept:
+def make_accept(*, secret: str = BINDING_SECRET, **overrides) -> LinkReuniteAccept:
     values = {
         "request_id": REUNITE_REQUEST_ID,
         "daemon_instance_id": DAEMON_ID,
         "nonce": NONCE,
         "target_mode": "desktop_link",
         "response_mac": reunite_response_mac(
-            BINDING_SECRET,
+            secret,
             request_id=REUNITE_REQUEST_ID,
             nonce=NONCE,
             daemon_instance_id=DAEMON_ID,
@@ -181,6 +181,106 @@ def test_account_scan_signs_each_interface_and_keeps_session_token_off_udp() -> 
             assert await service.cancel_pairing()
             assert not factory.channels[ETHERNET].unicasts
             assert session.account_device_id is None
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_account_retry_uses_only_recent_authenticated_peer_on_same_interface() -> None:
+    async def scenario() -> None:
+        now = [100.0]
+        vpn = PairingUdpInterface("Meta", "192.168.31.8", "255.255.255.0", "192.168.31.255")
+        visible = [vpn, ETHERNET]
+        session, service, factory = make_service(
+            clock=lambda: now[0], interface_provider=lambda: tuple(visible),
+        )
+        device = "WR-0123-4567-89AB-CDEF"
+
+        def scan(target: str) -> None:
+            session.start_reunite_scan(
+                request_id=REUNITE_REQUEST_ID, nonce=NONCE, target_mode="desktop_link",
+                websocket_port=8765, binding_secret=BINDING_SECRET, now=now[0], device_id=target,
+            )
+
+        await service.start()
+        try:
+            scan(device)
+            await service.broadcast_once()
+            eth = factory.channels[ETHERNET]
+            request = parse_udp_message(eth.broadcasts[-1])
+            assert isinstance(request, LinkReuniteRequest)
+            accept = make_accept(session_token=account_reunite_mac(
+                BINDING_SECRET, request, purpose="account-accept",
+            ))
+            peer = (LAST_PEER_IP, 37021)
+            assert not await service.handle_datagram(encode_udp_message(accept), peer, interface=vpn)
+            await service.broadcast_once()
+            assert not factory.channels[vpn].unicasts
+            assert await service.handle_datagram(encode_udp_message(accept), peer, interface=ETHERNET)
+            now[0] += 60
+            assert await service.expire_once()
+            scan(device)
+            await service.broadcast_once()
+            assert eth.unicasts == [(eth.broadcasts[-1], peer)]
+            assert not factory.channels[vpn].unicasts
+            assert service.lan_diagnostics()["unicast_probe"] is True
+
+            def blocked_broadcast(_data: bytes) -> None:
+                raise OSError("broadcast disabled")
+
+            eth.send_broadcast = blocked_broadcast  # type: ignore[method-assign]
+            await service.broadcast_once()
+            assert not eth.closed, "unicast replies must still be receivable"
+            assert len(eth.unicasts) == 2
+            await service.cancel_pairing()
+            scan("WR-0123-4567-89AB-0000")
+            await service.broadcast_once()
+            assert len(eth.unicasts) == 2
+            await service.cancel_pairing()
+            now[0] += 600
+            scan(device)
+            await service.broadcast_once()
+            assert not factory.channels[ETHERNET].unicasts
+            assert await service.handle_datagram(encode_udp_message(accept), peer, interface=ETHERNET)
+            now[0] += 60
+            assert await service.expire_once()
+            scan(device)
+            visible.remove(ETHERNET)
+            await service.broadcast_once()
+            assert not factory.channels[vpn].unicasts
+            visible.append(ETHERNET)
+            await service.broadcast_once()
+            assert not factory.channels[ETHERNET].unicasts
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_account_peer_hint_is_not_reused_after_credential_change_for_same_device() -> None:
+    async def scenario() -> None:
+        session, service, factory = make_service()
+        await service.start()
+        try:
+            for secret in (BINDING_SECRET, "bc" * 32):
+                session.start_reunite_scan(
+                    request_id=REUNITE_REQUEST_ID, nonce=NONCE, target_mode="desktop_link",
+                    websocket_port=8765, binding_secret=secret, now=100.0,
+                    device_id="WR-0123-4567-89AB-CDEF",
+                )
+                assert await service.broadcast_once()
+                channel = factory.channels[ETHERNET]
+                assert not channel.unicasts
+                request = parse_udp_message(channel.broadcasts[-1])
+                assert isinstance(request, LinkReuniteRequest)
+                response = make_accept(secret=secret, session_token=account_reunite_mac(
+                    secret, request, purpose="account-accept",
+                ))
+                assert await service.handle_datagram(
+                    encode_udp_message(response), (LAST_PEER_IP, 37021), interface=ETHERNET,
+                )
+                assert await service.cancel_pairing()
         finally:
             await service.stop()
 
