@@ -83,15 +83,15 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v6
-        if: needs.gate.outputs.reuse-artifact != 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v6
-        if: needs.gate.outputs.reuse-artifact != 'true'
         with:
           python-version: "3.12"
           cache: pip
+      - if: needs.gate.outputs.reuse-artifact == 'true'
+        run: python -m pip install packaging==26.0
       - if: needs.gate.outputs.reuse-artifact != 'true'
         run: python -m pip install --upgrade pip build twine
       - if: needs.gate.outputs.reuse-artifact != 'true'
@@ -127,7 +127,8 @@ jobs:
           mkdir -p dist
           gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern 'watcherobot-*' --dir dist
           gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern SHA256SUMS --dir .
-          sha256sum --check SHA256SUMS
+      - name: Verify the exact wheel and sdist against SHA256SUMS
+        run: python tools/verify_release_artifacts.py --root . --version "${{ needs.gate.outputs.version }}"
       - uses: actions/upload-artifact@v7
         with:
           name: watcherobot-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
@@ -147,16 +148,28 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: watcherobot-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
-          path: artifact/
+          path: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}/artifact/
       - name: Create immutable draft Release
         env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: |
           prerelease_flag=()
           if [[ "${{ needs.gate.outputs.prerelease }}" == "true" ]]; then prerelease_flag=(--prerelease); fi
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          if metadata=$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+            --json tagName,targetCommitish,isDraft \
+            --jq '[.tagName,.targetCommitish,(.isDraft|tostring)] | @tsv' 2>&1); then
+            expected="${GITHUB_REF_NAME}"$'\t'"${{ needs.gate.outputs.commit }}"$'\ttrue'
+            [[ "${{ needs.gate.outputs.reuse-artifact }}" == "true" && "${metadata}" == "${expected}" ]] || {
+              echo "Release state differs from the validated draft." >&2
+              exit 1
+            }
             echo "Matching draft Release already exists; reusing it."
           else
+            [[ "${{ needs.gate.outputs.reuse-artifact }}" == "false" && "${metadata}" == "release not found" ]] || {
+              echo "Cannot confirm that the Release is absent." >&2
+              exit 1
+            }
             gh release create "${GITHUB_REF_NAME}" artifact/dist/* artifact/SHA256SUMS \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${{ needs.gate.outputs.commit }}" \
@@ -177,11 +190,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: watcherobot-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
-          path: artifact/
+          path: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}/artifact/
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
       - name: Publish immutable distributions to TestPyPI with OIDC
         env:
           UV_PUBLISH_CHECK_URL: https://test.pypi.org/simple/
+        working-directory: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: >-
           uv publish
           --trusted-publishing always
@@ -199,8 +213,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: watcherobot-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
-          path: artifact/
+          path: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}/artifact/
       - name: Install exact release from TestPyPI
+        working-directory: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: |
           python -m venv .venv-testpypi
           .venv-testpypi/bin/python -m pip install --index-url https://pypi.org/simple/ artifact/dist/*.whl
@@ -237,12 +252,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: watcherobot-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
-          path: artifact/
+          path: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}/artifact/
       - name: Verify artifact hashes before production upload
+        working-directory: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: (cd artifact && sha256sum --check SHA256SUMS)
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
       - name: Publish the original distributions to PyPI with OIDC
-        run: uv publish --trusted-publishing always artifact/dist/*
+        working-directory: ${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        run: uv publish --trusted-publishing always --publish-url https://upload.pypi.org/legacy/ artifact/dist/*
 
   verify-pypi:
     name: Verify PyPI and publish GitHub Release
@@ -496,7 +513,7 @@ jobs:
             --registry-name TestPyPI \
             --print-paths)
           [[ "${#distributions[@]}" == "2" ]] || exit 1
-          uv publish --trusted-publishing always "${distributions[@]}"
+          uv publish --trusted-publishing always --publish-url https://upload.pypi.org/legacy/ "${distributions[@]}"
       - name: Remove publish recovery directory
         if: always()
         shell: bash

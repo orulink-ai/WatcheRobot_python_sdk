@@ -76,3 +76,33 @@ def test_release_tag_mismatch_is_rejected(tag: str) -> None:
 
     with pytest.raises(ValueError, match="must match package version"):
         module.validate_release_tag(tag, "0.1.0a1")
+
+
+def test_ambiguous_package_version_cannot_validate_a_tag(tmp_path: Path) -> None:
+    module = _load_module()
+    source = tmp_path / "__init__.py"
+    source.write_text('__version__ = "1.0.0"\n__version__ = "1.0.1"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="exactly one"):
+        module.read_package_version(source)
+
+
+def test_automatic_increment_cannot_roll_back_an_epoch() -> None:
+    module = _load_module()
+    with pytest.raises(ValueError, match="must be newer"):
+        module.next_release_version("1!1.0.0", "major")
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        '__version__ = "1.0.0"\n__version__: str = "2.0.0"',
+        '__version__ = "1.0.0"\n__version__ = compute_version()',
+        '__version__ = "1.0.0" + "a1"',
+        '"""\n__version__ = "1.0.0"\n"""',
+    ],
+)
+def test_package_version_must_be_one_literal_assignment(tmp_path: Path, declaration: str) -> None:
+    source = tmp_path / "__init__.py"
+    source.write_text(declaration + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exactly one"):
+        _load_module().read_package_version(source)
