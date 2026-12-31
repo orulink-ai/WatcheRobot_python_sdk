@@ -33,6 +33,7 @@ from .provisioning import (
 )
 from .vision import (
     FaceBox,
+    FaceTrackingController,
     FaceTrackingFrame,
     FaceTrackingPreview,
     FaceTrackingStopPolicy,
@@ -67,6 +68,7 @@ __all__ = [
     "DeviceRecording",
     "HostRecording",
     "FaceBox",
+    "FaceTrackingController",
     "FaceTrackingFrame",
     "FaceTrackingPreview",
     "FaceTrackingStopPolicy",

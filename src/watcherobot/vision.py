@@ -15,6 +15,7 @@ from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Literal, Mapping, TypeVar
 
 from .errors import WatcheRobotError
+from .protocol import build_face_tracking_set
 
 if TYPE_CHECKING:
     from .robot import WatcheRobot
@@ -452,6 +453,42 @@ class FaceTrackingDomain:
         self._robot = robot
         self._control_lock = threading.RLock()
         self._tracking_owned = False
+        self._toggle_owned = False
+
+    def set_enabled(
+        self,
+        enabled: bool,
+        *,
+        timeout: float | None = None,
+    ) -> None:
+        """Enable or disable device-side face tracking via ``ctrl.face_tracking.set``."""
+        message = build_face_tracking_set(enabled)
+        _validate_timeout(timeout)
+        with self._control_lock:
+            if enabled and (self._robot._closed or self._robot._closing):
+                raise WatcheRobotError("robot connection is closed")
+            self._robot._command(
+                message["type"],
+                {"enabled": message["enabled"]},
+                timeout=timeout,
+            )
+            if enabled:
+                if self._robot._closed:
+                    raise WatcheRobotError(
+                        "robot connection closed while enabling face tracking"
+                    )
+                self._toggle_owned = True
+            else:
+                self._toggle_owned = False
+                self._tracking_owned = False
+
+    def enable(self, *, timeout: float | None = None) -> None:
+        """Enable device-side face tracking."""
+        self.set_enabled(True, timeout=timeout)
+
+    def disable(self, *, timeout: float | None = None) -> None:
+        """Disable device-side face tracking."""
+        self.set_enabled(False, timeout=timeout)
 
     def open_preview(
         self,
@@ -510,6 +547,7 @@ class FaceTrackingDomain:
             if self._robot._stop_face_tracking_preview(policy, timeout=timeout):
                 # Camera preview.stop also stops the shared device tracking service.
                 self._tracking_owned = False
+                self._toggle_owned = False
                 return
             if "face_tracking.control.v1" in self._robot.capabilities:
                 self._robot._command(
@@ -518,6 +556,7 @@ class FaceTrackingDomain:
                     timeout=timeout,
                 )
                 self._tracking_owned = False
+                self._toggle_owned = False
 
     def _close(self) -> None:
         # Stop while the Application's Device channel is still usable. Merely
@@ -527,8 +566,13 @@ class FaceTrackingDomain:
         try:
             if self._tracking_owned:
                 self.stop(policy="hold", timeout=2.0)
+            elif self._toggle_owned:
+                self.set_enabled(False, timeout=2.0)
         finally:
             self._control_lock.release()
+
+
+FaceTrackingController = FaceTrackingDomain
 
 
 def parse_face_tracking_image(packet: bytes) -> _PreviewImage | None:

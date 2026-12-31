@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import struct
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Mapping
 
 PROTOCOL_VERSION = "1.0"
@@ -20,6 +21,36 @@ FLAG_LAST = 1 << 1
 FLAG_KEYFRAME = 1 << 2
 FLAG_FRAGMENT = 1 << 3
 FLAG_CANCEL = 1 << 4
+
+EXPRESSION_DIALOGUE_STATES = frozenset(
+    {"standby", "listening", "thinking", "speaking"}
+)
+EXPRESSION_EYE_STYLES = frozenset({"design09", "minimal"})
+EXPRESSION_EMOTION_MAP: Mapping[str, int] = MappingProxyType(
+    {
+        "neutral": 0,
+        "happy": 1,
+        "sad": 2,
+        "angry": 3,
+        "surprised": 4,
+        "shy": 5,
+        "curious": 6,
+    }
+)
+MOTION_PERFORM_ACTIONS = frozenset(
+    {
+        "nod",
+        "shake",
+        "happy",
+        "curious",
+        "look_around",
+        "surprise",
+        "shy",
+        "wake",
+        "sleep",
+        "center",
+    }
+)
 
 
 class ProtocolError(ValueError):
@@ -43,6 +74,94 @@ def build_command(message_type: str, data: Mapping[str, Any], command_id: str) -
         separators=(",", ":"),
         ensure_ascii=False,
     )
+
+
+def build_expression_dialogue(
+    state: str,
+    *,
+    emotion: str | int | None = None,
+) -> dict[str, Any]:
+    """Validate and build a ``ctrl.expression.dialogue`` command payload."""
+    if not isinstance(state, str) or state not in EXPRESSION_DIALOGUE_STATES:
+        allowed = ", ".join(sorted(EXPRESSION_DIALOGUE_STATES))
+        raise ValueError(f"state must be one of: {allowed}")
+    payload: dict[str, Any] = {
+        "type": "ctrl.expression.dialogue",
+        "state": state,
+    }
+    if emotion is not None:
+        if isinstance(emotion, str):
+            mapped = EXPRESSION_EMOTION_MAP.get(emotion)
+            if mapped is None:
+                allowed = ", ".join(EXPRESSION_EMOTION_MAP)
+                raise ValueError(
+                    f"emotion must be one of ({allowed}) or an integer between 0 and 6"
+                )
+            emotion_code = mapped
+        elif isinstance(emotion, int) and not isinstance(emotion, bool) and 0 <= emotion <= 6:
+            emotion_code = emotion
+        else:
+            raise ValueError(
+                "emotion must be an emotion name or an integer between 0 and 6"
+            )
+        payload["emotion"] = emotion_code
+    return payload
+
+
+def build_expression_alive_mode(enabled: bool) -> dict[str, Any]:
+    """Validate and build a ``ctrl.expression.alive_mode`` command payload."""
+    if not isinstance(enabled, bool):
+        raise TypeError("enabled must be a bool")
+    return {
+        "type": "ctrl.expression.alive_mode",
+        "enabled": enabled,
+    }
+
+
+def build_expression_eye_style(style: str) -> dict[str, Any]:
+    """Validate and build a ``ctrl.expression.eye_style`` command payload."""
+    if not isinstance(style, str):
+        raise TypeError("style must be a str")
+    if style not in EXPRESSION_EYE_STYLES:
+        allowed = ", ".join(sorted(EXPRESSION_EYE_STYLES))
+        raise ValueError(f"style must be one of: {allowed}")
+    return {
+        "type": "ctrl.expression.eye_style",
+        "style": style,
+    }
+
+
+def build_audio_volume(volume: int) -> dict[str, Any]:
+    """Validate and build a ``ctrl.audio.volume`` command payload."""
+    if isinstance(volume, bool) or not isinstance(volume, int):
+        raise TypeError("volume must be an int")
+    if not 0 <= volume <= 100:
+        raise ValueError("volume must be between 0 and 100")
+    return {
+        "type": "ctrl.audio.volume",
+        "volume": volume,
+    }
+
+
+def build_face_tracking_set(enabled: bool) -> dict[str, Any]:
+    """Validate and build a ``ctrl.face_tracking.set`` command payload."""
+    if not isinstance(enabled, bool):
+        raise TypeError("enabled must be a bool")
+    return {
+        "type": "ctrl.face_tracking.set",
+        "enabled": enabled,
+    }
+
+
+def build_motion_perform(action: str) -> dict[str, Any]:
+    """Validate and build a ``ctrl.motion.perform`` command payload."""
+    if not isinstance(action, str) or action not in MOTION_PERFORM_ACTIONS:
+        allowed = ", ".join(sorted(MOTION_PERFORM_ACTIONS))
+        raise ValueError(f"action must be one of: {allowed}")
+    return {
+        "type": "ctrl.motion.perform",
+        "action": action,
+    }
 
 
 def build_wspk(
