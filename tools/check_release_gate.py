@@ -34,6 +34,9 @@ class ReleaseGateResult:
 
 
 def select_release_label(labels: Iterable[str]) -> str:
+    labels = tuple(labels)
+    if "release:version" in labels:
+        raise ValueError("release:version cannot request a new release")
     matches = [_REQUEST_LABELS[label] for label in labels if label in _REQUEST_LABELS]
     if len(matches) != 1:
         raise ValueError("exactly one release request label is required")
@@ -52,8 +55,11 @@ def validate_version_pull_request(
 ) -> None:
     if not merged or base_ref != "main":
         raise ValueError("release version PR must be merged into main")
+    labels = set(labels)
     if "release:version" not in labels:
         raise ValueError("release version PR must have the release:version label")
+    if labels.intersection(_REQUEST_LABELS):
+        raise ValueError("release:version cannot be combined with a release request")
     expected_head = f"release/watcherobot-{version}"
     if head_ref != expected_head:
         raise ValueError(f"release version PR head must be {expected_head!r}")
@@ -68,8 +74,11 @@ def validate_version_absent(
     *,
     allow_existing: bool = False,
 ) -> None:
-    if status_code != 404 and not allow_existing:
+    if status_code == 404 or (allow_existing and status_code == 200):
+        return
+    if status_code in (200, 301, 302):
         raise ValueError(f"watcherobot {version} already exists on {index_name}")
+    raise ValueError(f"{index_name} lookup failed with HTTP {status_code}")
 
 
 def validate_existing_release(
@@ -178,6 +187,8 @@ def validate_gate(
             if not isinstance(release, dict):
                 raise ValueError("GitHub returned invalid Release metadata")
             reusable_draft = validate_existing_release(tag=tag, sha=sha, release=release)
+        elif release_result.stderr.strip() != "release not found":
+            raise RuntimeError("GitHub Release lookup failed")
 
     validate_version_absent(
         "PyPI",
@@ -186,10 +197,13 @@ def validate_gate(
         allow_existing=allow_existing_pypi
         and (reusable_draft or defer_draft_validation),
     )
+    test_status = _http_status(f"https://test.pypi.org/pypi/watcherobot/{version}/json")
+    if allow_existing_pypi and test_status == 404:
+        raise ValueError("production recovery requires an existing TestPyPI version")
     validate_version_absent(
         "TestPyPI",
         version,
-        _http_status(f"https://test.pypi.org/pypi/watcherobot/{version}/json"),
+        test_status,
         allow_existing=reusable_draft or defer_draft_validation,
     )
     return ReleaseGateResult(version=version, reuse_artifact=reusable_draft)

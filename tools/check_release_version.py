@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 from pathlib import Path
 
@@ -14,10 +15,24 @@ _DEFAULT_VERSION_FILE = Path(__file__).resolve().parents[1] / "src" / "watcherob
 
 
 def read_package_version(path: Path = _DEFAULT_VERSION_FILE) -> str:
-    match = _VERSION_PATTERN.search(path.read_text(encoding="utf-8"))
-    if match is None:
-        raise ValueError(f"package version not found in {path}")
-    return match.group(1)
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    # Check both the runtime assignment and the literal read by the build backend.
+    writes = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id == "__version__" and isinstance(node.ctx, ast.Store)
+    ]
+    versions = _VERSION_PATTERN.findall(source)
+    if len(writes) == len(versions) == 1:
+        for statement in tree.body:
+            if (
+                isinstance(statement, ast.Assign)
+                and statement.targets == writes
+                and isinstance(statement.value, ast.Constant)
+                and statement.value.value == versions[0]
+            ):
+                return versions[0]
+    raise ValueError(f"expected exactly one literal package version in {path}")
 
 
 def validate_release_tag(tag: str, version: str) -> str:
@@ -48,19 +63,22 @@ def next_release_version(current: str, release_type: str) -> str:
     version = validate_package_version(current)
     if release_type == "prerelease":
         if version.pre and version.pre[0] == "a":
-            return f"{version.major}.{version.minor}.{version.micro}a{version.pre[1] + 1}"
-        if version.is_prerelease:
+            target = f"{version.major}.{version.minor}.{version.micro}a{version.pre[1] + 1}"
+        elif version.is_prerelease:
             raise ValueError("prerelease increment only supports the current alpha series")
-        return f"{version.major}.{version.minor}.{version.micro + 1}a1"
-    if release_type == "stable":
+        else:
+            target = f"{version.major}.{version.minor}.{version.micro + 1}a1"
+    elif release_type == "stable":
         if not version.is_prerelease:
             raise ValueError("stable release requires a pre-release version")
-        return f"{version.major}.{version.minor}.{version.micro}"
-    if release_type == "minor":
-        return f"{version.major}.{version.minor + 1}.0a1"
-    if release_type == "major":
-        return f"{version.major + 1}.0.0a1"
-    raise ValueError(f"unsupported release type {release_type!r}")
+        target = f"{version.major}.{version.minor}.{version.micro}"
+    elif release_type == "minor":
+        target = f"{version.major}.{version.minor + 1}.0a1"
+    elif release_type == "major":
+        target = f"{version.major + 1}.0.0a1"
+    else:
+        raise ValueError(f"unsupported release type {release_type!r}")
+    return validate_version_increment(current, target)
 
 
 def validate_version_increment(current: str, target: str) -> str:

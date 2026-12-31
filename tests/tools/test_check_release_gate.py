@@ -126,9 +126,8 @@ def test_nonmatching_or_published_release_is_rejected(release: dict[str, object]
         module.validate_existing_release(tag="v0.1.1a3", sha="abc123", release=release)
 
 
-def test_recovery_gate_can_read_version_from_checked_out_tag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def checked_out_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     module = _load_module()
     version_file = tmp_path / "__init__.py"
     version_file.write_text('__version__ = "0.1.1"\n', encoding="utf-8")
@@ -156,6 +155,13 @@ def test_recovery_gate_can_read_version_from_checked_out_tag(
             }
         ],
     )
+    return module, version_file
+
+
+def test_recovery_gate_can_read_version_from_checked_out_tag(
+    checked_out_release, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module, version_file = checked_out_release
     monkeypatch.setattr(
         module.subprocess,
         "run",
@@ -180,3 +186,60 @@ def test_recovery_gate_can_read_version_from_checked_out_tag(
 
     assert result.version == "0.1.1"
     assert result.reuse_artifact is False
+
+
+def test_version_pr_cannot_request_another_release() -> None:
+    module = _load_module()
+    labels = ["release:version", "release:stable"]
+    with pytest.raises(ValueError, match="release:version"):
+        module.validate_version_pull_request(
+            merged=True,
+            base_ref="main",
+            labels=labels,
+            head_ref="release/watcherobot-0.1.1",
+            version="0.1.1",
+            merge_commit_sha="abc123",
+            tag_sha="abc123",
+        )
+    with pytest.raises(ValueError, match="release:version"):
+        module.select_release_label(labels)
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_recovery_cannot_ignore_index_errors(status: int) -> None:
+    module = _load_module()
+    with pytest.raises(ValueError, match=str(status)):
+        module.validate_version_absent("PyPI", "0.1.1", status, allow_existing=True)
+
+
+def test_recovery_requires_existing_testpypi_version(checked_out_release, monkeypatch) -> None:
+    module, version_file = checked_out_release
+    monkeypatch.setattr(module, "_http_status", lambda _url: 404)
+    with pytest.raises(ValueError, match="TestPyPI"):
+        module.validate_gate(
+            repository="owner/sdk", tag="v0.1.1", sha="abc123", version_file=version_file,
+            allow_existing_pypi=True, defer_draft_validation=True,
+        )
+
+
+@pytest.mark.parametrize("error", ["release not found", "HTTP 403", "HTTP 502", "timeout"])
+def test_tag_gate_distinguishes_missing_release_from_lookup_failure(
+    checked_out_release, monkeypatch, error: str
+) -> None:
+    module, version_file = checked_out_release
+    monkeypatch.setattr(module, "_http_status", lambda _url: 404)
+    monkeypatch.setattr(
+        module.subprocess, "run",
+        lambda args, **kwargs: module.subprocess.CompletedProcess(args, 1, "", error),
+    )
+
+    def check():
+        return module.validate_gate(
+            repository="owner/sdk", tag="v0.1.1", sha="abc123", version_file=version_file
+        )
+
+    if error == "release not found":
+        assert not check().reuse_artifact
+    else:
+        with pytest.raises(RuntimeError, match="GitHub Release"):
+            check()

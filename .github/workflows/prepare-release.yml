@@ -16,7 +16,7 @@ on:
         options: [none, prerelease, stable, minor, major]
         default: none
       source:
-        description: "发布请求来源"
+        description: "可公开的发布来源摘要，将写入提交、变更日志和 PR，请勿填写私密信息"
         required: true
         type: string
 
@@ -47,16 +47,29 @@ jobs:
           import json
           import os
 
+          def single_line(name):
+              value = os.environ.get(name, "").strip()
+              if len(value.splitlines()) > 1:
+                  raise SystemExit(f"{name} must be a single line")
+              return value
+
           if os.environ["EVENT_NAME"] == "workflow_dispatch":
-              target = os.environ.get("INPUT_TARGET", "").strip()
-              release_type = os.environ.get("INPUT_TYPE", "").strip()
+              if os.environ.get("GITHUB_REF") != "refs/heads/main":
+                  raise SystemExit("Release preparation must be dispatched from main")
+              target = single_line("INPUT_TARGET")
+              release_type = single_line("INPUT_TYPE")
+              source = single_line("INPUT_SOURCE")
+              if not source:
+                  raise SystemExit("A non-empty release source is required")
               if release_type == "none":
                   release_type = ""
+              if release_type and release_type not in {"prerelease", "stable", "minor", "major"}:
+                  raise SystemExit("Unsupported release type")
               if bool(target) == bool(release_type):
                   raise SystemExit("Exactly one of target_version or release_type is required")
               print(f"target={target}")
               print(f"release_type={release_type}")
-              print(f"source={os.environ['INPUT_SOURCE'].strip()}")
+              print(f"source={source}")
               print("skip=false")
           else:
               mapping = {
@@ -67,6 +80,8 @@ jobs:
               }
               labels = json.loads(os.environ.get("LABELS_JSON") or "[]")
               selected = [mapping[label] for label in labels if label in mapping]
+              if selected and "release:version" in labels:
+                  raise SystemExit("release:version cannot request a new release")
               if len(selected) > 1:
                   raise SystemExit("A merged PR may have only one release:* label")
               if not selected:
@@ -76,7 +91,7 @@ jobs:
                   print(f"release_type={selected[0]}")
                   print(
                       "source=PR #{}：{}".format(
-                          os.environ["SOURCE_PR"], os.environ["SOURCE_TITLE"].strip()
+                          os.environ["SOURCE_PR"], single_line("SOURCE_TITLE")
                       )
                   )
                   print("skip=false")

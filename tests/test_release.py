@@ -1,6 +1,13 @@
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
+import pytest
 import tomli
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
@@ -49,6 +56,16 @@ def test_release_workflow_separates_test_and_production_indexes() -> None:
     assert "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b" in workflow
     assert workflow.count("uv publish") == 3
     assert workflow.count("--trusted-publishing always") == 3
+    for name, environment in (
+        ("publish-testpypi", "environment: testpypi"),
+        ("publish-pypi", "environment:\n      name: pypi"),
+        ("recover-publish-pypi", "environment:\n      name: pypi"),
+    ):
+        job = workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+        assert environment in job
+        assert "id-token: write" in job
+        assert "contents: write" not in job
+        assert "--trusted-publishing always" in job
     assert "UV_PUBLISH_CHECK_URL: https://test.pypi.org/simple/" in workflow
     assert "actions/upload-artifact@v7" in workflow
     assert workflow.count("actions/download-artifact@v8") >= 3
@@ -119,7 +136,7 @@ def test_release_workflow_has_a_fail_closed_production_recovery_path() -> None:
     assert "watcherobot-recovery-${{ steps.gate.outputs.version }}-${{ github.run_attempt }}" not in workflow
     assert "watcherobot-recovery-${{ needs.recover-gate.outputs.version }}-${{ github.run_attempt }}" not in workflow
     assert 'mapfile -t distributions < <(python "${RECOVERY_VALIDATOR}"' in workflow
-    assert 'uv publish --trusted-publishing always "${distributions[@]}"' in workflow
+    assert 'uv publish --trusted-publishing always --publish-url https://upload.pypi.org/legacy/ "${distributions[@]}"' in workflow
     assert "UV_PUBLISH_CHECK_URL: https://pypi.org/simple/" in workflow
     assert "environment:\n      name: pypi" in workflow
     assert 'gh release edit "${RECOVER_TAG}"' in workflow
@@ -141,7 +158,8 @@ def test_release_workflow_has_a_fail_closed_production_recovery_path() -> None:
     assert "https://pypi.org/pypi/watcherobot/${VERSION}/json" in recovery_verify_job
     assert "--registry-name PyPI" in recovery_verify_job
     assert "RECOVERY_DIR_NAME:" in recovery_verify_job
-    assert workflow.count("python -m pip install packaging==26.0") == 4
+    for job in (gate_job, build_job, recovery_gate_job, recovery_publish_job, recovery_verify_job):
+        assert "python -m pip install packaging==26.0" in job
 
 
 def test_production_publish_requires_a_release_and_version_check() -> None:
@@ -340,3 +358,171 @@ def test_prepare_release_uses_repository_scoped_github_app() -> None:
     assert "runs-on: [self-hosted, Linux, X64, sdk-orchestrator]" in workflow
     assert "runs-on: [self-hosted, Linux, X64, sdk-release]" not in workflow
     assert '--state open' in workflow
+
+
+def _isolated_env(**values: str) -> dict[str, str]:
+    # Native Windows subprocesses can require SystemRoot even with an absolute executable.
+    if sys.platform == "win32":
+        values["SystemRoot"] = os.environ["SystemRoot"]
+    return values
+
+
+def _resolve_request(**inputs: str) -> subprocess.CompletedProcess[str]:
+    """Exercise only the inline Python resolver, before checkout or App access."""
+    workflow = (ROOT / ".github/workflows/prepare-release.yml").read_text(encoding="utf-8")
+    code = workflow.split('python - <<\'PY\' >> "${GITHUB_OUTPUT}"\n', 1)[1].split(
+        "\n          PY\n", 1
+    )[0]
+    inputs.setdefault("GITHUB_REF", "refs/heads/main")
+    return subprocess.run(
+        [sys.executable, "-I", "-X", "utf8", "-c", textwrap.dedent(code)],
+        env=_isolated_env(**inputs),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("labels", "result"),
+    [
+        (["release:version"], "skip=true"),
+        (["docs", "release:minor"], "release_type=minor"),
+        (["release:version", "release:minor"], None),
+        (["release:minor", "release:stable"], None),
+    ],
+)
+def test_prepare_request_separates_version_and_request_labels(
+    labels: list[str], result: str | None
+) -> None:
+    request = _resolve_request(
+        EVENT_NAME="pull_request", LABELS_JSON=json.dumps(labels), SOURCE_PR="12", SOURCE_TITLE="SDK"
+    )
+    if result is None:
+        assert request.returncode != 0
+        assert not request.stdout
+    else:
+        assert request.returncode == 0, request.stderr
+        assert result in request.stdout.splitlines()
+
+
+@pytest.mark.parametrize(("target", "kind"), [("1.2.3", "none"), ("", "major")])
+def test_dispatch_accepts_one_explicit_request(target: str, kind: str) -> None:
+    request = _resolve_request(
+        EVENT_NAME="workflow_dispatch", INPUT_SOURCE="test", INPUT_TARGET=target, INPUT_TYPE=kind
+    )
+    assert request.returncode == 0, request.stderr
+    assert dict(line.split("=", 1) for line in request.stdout.splitlines()) == {
+        "source": "test",
+        "target": target,
+        "release_type": "" if target else "major",
+        "skip": "false",
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [("  ", "1.2.3"), ("request\nrelease_type=major", "1.2.3"), ("request", "1.2.3\nskip=true")],
+)
+def test_dispatch_requires_single_line_request_outputs(source: str, target: str) -> None:
+    request = _resolve_request(
+        EVENT_NAME="workflow_dispatch", INPUT_SOURCE=source, INPUT_TARGET=target, INPUT_TYPE="none"
+    )
+    assert request.returncode != 0
+    assert not request.stdout
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="release jobs use Linux Bash")
+@pytest.mark.parametrize(
+    ("reuse", "response", "expected"),
+    [
+        ("false", "release not found", "create"),
+        ("false", "HTTP 503", "stop"),
+        ("false", "v1.2.3\tabc123\ttrue", "stop"),
+        ("true", "v1.2.3\tabc123\ttrue", "reuse"),
+        ("true", "v1.2.3\tabc123\tfalse", "stop"),
+        ("true", "v1.2.3\tother\ttrue", "stop"),
+        ("true", "release not found", "stop"),
+    ],
+)
+def test_draft_creation_requires_the_same_release_state_as_the_gate(
+    tmp_path: Path, reuse: str, response: str, expected: str
+) -> None:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    draft = workflow.split("  draft-release:\n", 1)[1].split("  publish-testpypi:\n", 1)[0]
+    script = textwrap.dedent(draft.split("run: |\n", 1)[1])
+    for output, value in {
+        "version": "1.2.3",
+        "commit": "abc123",
+        "prerelease": "false",
+        "reuse-artifact": reuse,
+    }.items():
+        script = script.replace("${{ needs.gate.outputs." + output + " }}", value)
+
+    # Only shell builtins and this fake are available. No gh binary, network or inherited auth.
+    fake = """
+    gh() {
+      case "$1 $2" in
+        "release view")
+          if [[ "$RESPONSE" == v* ]]; then echo "$RESPONSE"; else echo "$RESPONSE" >&2; return 1; fi ;;
+        "release create") echo would-create ;;
+        *) return 99 ;;
+      esac
+    }
+    """
+    result = subprocess.run(
+        [shutil.which("bash"), "--noprofile", "--norc", "-ec", fake + script],
+        cwd=tmp_path,
+        env=_isolated_env(
+            PATH="",
+            GITHUB_REF_NAME="v1.2.3",
+            GITHUB_REPOSITORY="owner/sdk",
+            RESPONSE=response,
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert ("would-create" in result.stdout) == (expected == "create")
+    assert (result.returncode != 0) == (expected == "stop"), result.stderr
+
+
+def test_build_checks_the_complete_distribution_set_before_artifact_upload() -> None:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    build = workflow.split("  build:\n", 1)[1].split("  draft-release:\n", 1)[0]
+    after_download = build.split("--pattern SHA256SUMS --dir .", 1)[1]
+    before_upload = after_download.split("uses: actions/upload-artifact", 1)[0]
+    assert "tools/verify_release_artifacts.py" in before_upload
+    assert "needs.gate.outputs.version" in before_upload
+    assert "if:" not in before_upload
+
+
+@pytest.mark.parametrize(
+    ("ref", "kind"),
+    [("refs/heads/feature", "major"), ("refs/tags/main", "major"), ("refs/heads/main", "patch")],
+)
+def test_dispatch_rejects_invalid_requests_before_app_access(ref: str, kind: str) -> None:
+    request = _resolve_request(
+        EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, INPUT_SOURCE="test", INPUT_TYPE=kind
+    )
+    assert request.returncode != 0
+    assert not request.stdout
+
+
+@pytest.mark.parametrize("name", ["publish-pypi", "recover-publish-pypi"])
+def test_production_upload_pins_the_destination(name: str) -> None:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    job = workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+    assert "--publish-url https://upload.pypi.org/legacy/" in job
+
+
+@pytest.mark.parametrize(
+    "name", ["draft-release", "publish-testpypi", "verify-testpypi", "publish-pypi"]
+)
+def test_standard_downloads_cannot_merge_with_stale_runner_files(name: str) -> None:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    job = workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+    root = "${{ runner.temp }}/sdk-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}"
+    assert f"path: {root}/artifact/" in job
+    for step in job.split("\n      - "):
+        if "run:" in step:
+            assert f"working-directory: {root}\n" in step
