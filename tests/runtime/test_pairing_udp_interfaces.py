@@ -460,11 +460,46 @@ def test_udp_service_reopens_channel_after_broadcast_failure() -> None:
         assert not await service.broadcast_once()
         assert factory.created[0].closed
         assert service.active_interfaces == ()
+        assert service.lan_diagnostics()["failed_interfaces"] == 1
 
         assert await service.broadcast_once()
+        assert service.lan_diagnostics()["failed_interfaces"] == 0
         assert len(factory.created) == 2
         assert len(factory.created[1].broadcasts) == 1
         await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_lan_diagnostics_track_async_failure_recovery_and_adapter_removal() -> None:
+    async def scenario() -> None:
+        loopback = lan("Loopback", "127.0.0.1", "127.255.255.255", netmask="255.0.0.0")
+        visible = [loopback]
+        channels: list[PairingUdpChannel] = []
+
+        async def factory(interface, port, handler):
+            channel = await PairingUdpChannel.open(interface, port, handler)
+            channels.append(channel)
+            return channel
+
+        service = PairingUdpService(
+            session=make_session(), port=0, interface_provider=lambda: visible, channel_factory=factory,
+        )
+        await service.start()
+        try:
+            for remove in (False, True):
+                asyncio.get_running_loop().call_soon(
+                    channels[-1].error_received, ConnectionResetError("delayed UDP error"),
+                )
+                await asyncio.sleep(0)
+                assert service.lan_diagnostics()["failed_interfaces"] == 1
+                if remove:
+                    visible.clear()
+                await service.refresh_channels()
+                assert service.lan_diagnostics()["failed_interfaces"] == 0
+                assert service.lan_diagnostics()["udp_interfaces"] == len(visible)
+        finally:
+            await service.stop()
 
     asyncio.run(scenario())
 

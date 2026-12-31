@@ -381,10 +381,17 @@ class PairingUdpService:
         return tuple(sorted(self._channels, key=lambda item: item.tunnel_hint))
 
     def lan_diagnostics(self) -> dict[str, object]:
+        # Late transport errors have no reliable send/receive attribution.
+        # Report the affected interface until refresh replaces the channel.
+        failed = set(self._channel_errors)
+        failed.update(
+            nic for nic, channel in self._channels.items()
+            if not getattr(channel, "is_healthy", True)
+        )
         return {
             "lan_interfaces": sum(not nic.tunnel_hint for nic in self._channels),
             "udp_interfaces": len(self._channels),
-            "failed_interfaces": len(self._channel_errors),
+            "failed_interfaces": len(failed),
             "unicast_probe": self._unicast_probe,
         }
 

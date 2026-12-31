@@ -16,7 +16,8 @@ Daemon 只保存最近一次成功手动配对的设备凭证。启动时立即�
 
 - `POST /daemon/devices/account-connect` 接收 `device_id` 和 `link_key`。编号为 `WR-XXXX-XXXX-XXXX-XXXX`（大写十六进制），密钥为 32 字节的小写十六进制编码。HTTP 202 表示已开始或复用该设备的账号会话。手动配对、已接受握手和已有连接占用设备槽时返回 HTTP 409 `device_slot_occupied`。账号发现可以替换尚未应答的旧绑定后台发现。
 - `GET /daemon/devices` 返回的 `device.account_device_id` 标记账号会话目标。只有 `device.online` 为 `true` 时，该账号设备才已完成握手。会话释放后，该字段为 `null`。
-- `GET /daemon/devices` 的可选字段 `device.lan` 只描述发现通道。旧版缺少此字段时，客户端仍按 `last_error` 区分发现、回连、重连超时。字段包括已打开的 `udp_interfaces` 数、其中未被识别为隧道的 `lan_interfaces` 数、有绑定或发送错误的 `failed_interfaces` 数，以及最近一次发现发送是否包含定向请求 `unicast_probe`。计数可能重叠。发送成功不表示设备已收到，也不表示防火墙已放行。
+- `GET /daemon/devices` 的可选字段 `device.lan` 只描述发现通道。旧版缺少此字段时，客户端仍按 `last_error` 区分发现、回连、重连超时。字段包括已打开的 `udp_interfaces` 数、其中未被识别为隧道的 `lan_interfaces` 数、出错的 `failed_interfaces` 数，以及最近一次发现发送是否包含定向请求 `unicast_probe`。提交发送请求不表示设备已收到，也不表示防火墙已放行。
+- `failed_interfaces` 按接口去重，计入最近一次网卡刷新以来的绑定失败、发送失败及等待重建的异常通道。下一次刷新时，恢复正常或已移除的接口从失败计数中清除。部分发送失败的接口仍可接收，绑定失败的接口没有已打开的通道，因此失败数与已打开数可能重叠，也可能大于已打开数。
 - SDK 优先从普通网卡发起发现，保留隧道网卡作为候选。Windows 在配对套接字上设置出站接口，失败时沿用源地址绑定。账号应答通过校验后，仅在内存保留最近一台设备的同网卡、同网段地址提示，最多使用 5 分钟。网卡消失、服务停止或新扫描的设备编号或绑定凭证变化时会清除提示。即使同一台电脑运行过不同发行区的桌面端，也只有设备编号与凭证均匹配才能复用该地址。重试使用当前轮次的签名请求补发定向 UDP，继续广播并执行原握手校验。首次发现仍需要有效的局域网发现路径。
 - `POST /daemon/devices/account-disconnect` 接收 `device_id`，可附带原连接的 `link_key`。提供密钥时，只断开仍匹配该凭据的账户扫描或连接；延迟到达的旧凭据清理不得断开同设备的新凭据连接。旧客户端仅传编号仍兼容；新客户端必须携带原凭据。其他设备编号或手工连接返回 `disconnected=false`。
 - 手工与账户的连接管理操作串行执行，等待旧会话清理完成再占用设备槽；不按业务帧内容分支。账户撤销发送连接控制原因 `account_binding_revoked`，区别于用户普通断开的 `disconnect_requested`，保留独立SDK的手工绑定。
