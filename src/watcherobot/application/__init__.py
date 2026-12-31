@@ -7,25 +7,25 @@ from .channels import (
     FrameCallback,
 )
 from .context import ApplicationContext, ApplicationEnvironmentError
-# Temporarily disabled pending future RTC/WebRTC optimization:
-# from .rtc import (
-#     ApplicationRtc,
-#     RTC_AUDIO_CAPABILITY,
-#     RTC_PROTOCOL,
-#     RTC_VIDEO_CAPABILITY,
-#     RtcSessionRejectedError,
-# )
+# Experimental (试验版本) RTC/WebRTC control surface for SDK Applications:
+from .rtc import (
+    ApplicationRtc,
+    RTC_AUDIO_CAPABILITY,
+    RTC_PROTOCOL,
+    RTC_VIDEO_CAPABILITY,
+    RtcSessionRejectedError,
+)
 
 __all__ = [
     "ApplicationChannel",
     "ApplicationChannels",
     "ApplicationContext",
     "ApplicationEnvironmentError",
-    # "ApplicationRtc",
+    "ApplicationRtc",
     "Frame",
     "FrameCallback",
-    # "RTC_AUDIO_CAPABILITY",
-    # "RTC_PROTOCOL",
-    # "RTC_VIDEO_CAPABILITY",
-    # "RtcSessionRejectedError",
+    "RTC_AUDIO_CAPABILITY",
+    "RTC_PROTOCOL",
+    "RTC_VIDEO_CAPABILITY",
+    "RtcSessionRejectedError",
 ]

@@ -10,8 +10,7 @@ from pathlib import Path
 from types import TracebackType
 
 from watcherobot.application.desktop import ApplicationDesktop
-# Temporarily disabled pending future RTC/WebRTC optimization:
-# from watcherobot.application.rtc import ApplicationRtc
+from watcherobot.application.rtc import ApplicationRtc  # Experimental (试验版本)
 from watcherobot.application.transport import DaemonApplicationTransport
 from watcherobot.robot import WatcheRobot
 
@@ -33,8 +32,8 @@ class ApplicationContext:
         self._transport = transport
         self.robot = WatcheRobot._from_transport(transport)
         self.desktop = ApplicationDesktop(transport)
-        # Temporarily disabled pending future RTC/WebRTC optimization:
-        # self.rtc = ApplicationRtc(transport)
+        # Experimental (试验版本) RTC/WebRTC controller for SDK Applications:
+        self.rtc = ApplicationRtc(transport)
         self.logger = _build_application_logger(app_id)
         self._entered = False
         shutdown_signal = os.environ.get("WATCHER_APP_SHUTDOWN_SIGNAL", "").strip()
@@ -92,8 +91,7 @@ class ApplicationContext:
     def close(self) -> None:
         if not self._entered:
             return
-        # Temporarily disabled pending future RTC/WebRTC optimization:
-        # self.rtc.close()
+        self.rtc.close()
         self.robot.close()
         self._entered = False
 
