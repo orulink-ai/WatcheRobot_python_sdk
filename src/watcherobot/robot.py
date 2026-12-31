@@ -27,8 +27,14 @@ from .protocol import (
     FRAME_IMAGE,
     FRAME_VIDEO,
     BinaryFrame,
+    build_audio_volume,
+    build_expression_alive_mode,
+    build_expression_dialogue,
+    build_expression_eye_style,
+    build_motion_perform,
 )
 from .vision import (
+    FaceTrackingController,
     FaceTrackingDomain,
     FaceTrackingPreview,
     FaceTrackingStopPolicy,
@@ -199,10 +205,28 @@ class ExpressionRuntimeDomain(_Domain):
         self._owns_display = False
         self._audio_follow_enabled = False
         self._audio_follow_device_id: object = None
+        self._alive_mode_owned = False
+        self._eye_style_owned = False
 
     def _close(self) -> None:
         with self._lock:
             cleanup_error: Exception | None = None
+            if self._eye_style_owned:
+                try:
+                    self.set_eye_style("design09")
+                except Exception:
+                    try:
+                        self.set_eye_style("design09")
+                    except Exception as error:
+                        cleanup_error = error
+            if self._alive_mode_owned:
+                try:
+                    self.set_alive_mode(False)
+                except Exception:
+                    try:
+                        self.set_alive_mode(False)
+                    except Exception as error:
+                        cleanup_error = error
             if self._audio_follow_enabled:
                 try:
                     self.set_audio_follow(False)
@@ -210,7 +234,7 @@ class ExpressionRuntimeDomain(_Domain):
                     try:
                         self.set_audio_follow(False)
                     except Exception as error:
-                        cleanup_error = error
+                        cleanup_error = cleanup_error or error
             if self._owns_display:
                 try:
                     self.stop()
@@ -262,6 +286,43 @@ class ExpressionRuntimeDomain(_Domain):
             self._audio_follow_enabled = enabled
             if not enabled:
                 self._audio_follow_device_id = None
+
+    def set_dialogue_state(
+        self,
+        state: str,
+        *,
+        emotion: str | int | None = None,
+    ) -> None:
+        """Transition the device expression to a silky dialogue state.
+
+        Validates ``state`` (``standby``/``listening``/``thinking``/``speaking``)
+        and optional ``emotion`` (emotion name or integer ``0..6``) via
+        :func:`watcherobot.protocol.build_expression_dialogue`.
+        """
+        message = build_expression_dialogue(state, emotion=emotion)
+        payload = {key: value for key, value in message.items() if key != "type"}
+        with self._lock:
+            if self._robot._closed or self._robot._closing:
+                raise WatcheRobotError("robot is closing or closed")
+            self._robot._command(message["type"], payload)
+
+    def set_alive_mode(self, enabled: bool) -> None:
+        """Enable or disable companion alive mode via ``ctrl.expression.alive_mode``."""
+        message = build_expression_alive_mode(enabled)
+        with self._lock:
+            if enabled and (self._robot._closed or self._robot._closing):
+                raise WatcheRobotError("robot is closing or closed")
+            self._robot._command(message["type"], {"enabled": message["enabled"]})
+            self._alive_mode_owned = enabled
+
+    def set_eye_style(self, style: str) -> None:
+        """Select device expression eye style (``design09`` or ``minimal``)."""
+        message = build_expression_eye_style(style)
+        with self._lock:
+            if message["style"] != "design09" and (self._robot._closed or self._robot._closing):
+                raise WatcheRobotError("robot is closing or closed")
+            self._robot._command(message["type"], {"style": message["style"]})
+            self._eye_style_owned = message["style"] != "design09"
 
     def _mark_display_released(self) -> None:
         """Forget local cleanup ownership after firmware takes the display back."""
@@ -683,6 +744,11 @@ class MotionDomain(_Domain):
             raise ValueError("action_id is required")
         return self._robot._start_job("ctrl.motion.action.play", {"action_id": action_id})
 
+    def perform_action(self, action: str) -> None:
+        """Perform a named expressive head/body choreography action."""
+        message = build_motion_perform(action)
+        self._robot._command(message["type"], {"action": message["action"]})
+
     def stop(self) -> None:
         self._robot._command("ctrl.motion.stop", {})
 
@@ -719,6 +785,13 @@ class AudioDomain(_Domain):
     def open_stream(self, *, max_bytes: int = MAX_AUDIO_BYTES) -> ContinuousAudioPlayback:
         """Open one continuous 24 kHz mono S16LE stream (firmware capability required)."""
         return self._robot._start_continuous_audio(max_bytes)
+
+    def set_volume(self, volume: int) -> int:
+        """Set the robot's hardware speaker volume percentage (0..100)."""
+        message = build_audio_volume(volume)
+        reply = self._robot._command(message["type"], {"volume": message["volume"]})
+        applied = reply.get("volume", message["volume"]) if isinstance(reply, dict) else message["volume"]
+        return int(applied) if isinstance(applied, int) and not isinstance(applied, bool) else message["volume"]
 
     def stop(self) -> None:
         self._robot._stop_audio_playback()
@@ -971,6 +1044,7 @@ class WatcheRobot:
         self.behavior = BehaviorDomain(self)
         self.animation = AnimationDomain(self)
         self.expression_runtime = ExpressionRuntimeDomain(self)
+        self.expression = self.expression_runtime
         self.motion = MotionDomain(self)
         self.audio = AudioDomain(self)
         from .speech import SpeechDomain
