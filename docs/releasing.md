@@ -3,6 +3,25 @@
 `watcherobot` 由陆骁编排、自有 Runner 构建、飞书通知，并通过 GitHub Environment 人工批准后发布。
 PyPI 与 TestPyPI 均使用 OIDC Trusted Publishing，不在仓库、Runner 或个人电脑保存长期 PyPI Token。
 
+## 版本来源与安装核验
+
+文档不重复维护当前版本号。源码中的 `watcherobot.__version__` 是唯一版本来源。
+将 `<version>` 替换为待验版本（不带 v）。正式发布后在全新虚拟环境执行以下命令。
+
+```sh
+python -m pip install --index-url https://pypi.org/simple/ "watcherobot==<version>"
+python -m pip check
+python -c "import watcherobot; print(watcherobot.__version__)"
+```
+
+TestPyPI 验收时按下文第 3 步隔离依赖来源。不要用 `--extra-index-url https://pypi.org/simple/`
+将两个索引混在同一次 SDK 解析中，否则可能安装到正式索引的同名文件。先准备好正式依赖，
+再单独下载候选并比对摘要。举例而言，在空目录执行以下命令查看精确版本的候选文件。
+
+```sh
+python -m pip download --index-url https://test.pypi.org/simple/ --only-binary=:all: --no-dependencies "watcherobot==<version>"
+```
+
 ## 发布请求与版本 PR
 
 [prepare-release.yml](../.github/workflows/prepare-release.yml) 只准备版本 PR。普通 PR、草稿 PR、未合并的 PR
@@ -69,7 +88,7 @@ PR 语义审查只调度到同时带有 `pr-review` 与 `luxiao-hermes` 能力�
    同 Tag、同目标提交且仍为草稿时才可复用原制品。门禁与创建阶段看到的状态不一致时停止。
    仅存在 Draft 不能证明 TestPyPI 已验证。
 3. 进入 `testpypi` Environment，用 OIDC 上传至 TestPyPI。验证作业在隔离环境从正式 PyPI 解析依赖，
-   卸载本地 SDK 后仅从 TestPyPI 用 `--no-deps --only-binary=:all:` 下载精确版本 wheel，
+   卸载本地 SDK 后仅从 TestPyPI 单独下载不含依赖的精确版本 wheel，
    同原 Artifact 比对 SHA-256 后安装，执行 `pip check`、版本导入和 CLI 检查。不要混用两个索引解析 SDK。
 4. 预发布版在验证通过后公开为 GitHub prerelease，到此结束，不进入正式 PyPI。
 5. 稳定版由负责人确认[实机门禁](#实机发布门禁)，在 GitHub `pypi` Environment 人工批准。
