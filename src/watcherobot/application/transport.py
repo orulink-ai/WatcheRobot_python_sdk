@@ -72,7 +72,8 @@ class DaemonApplicationTransport:
         self.animation_ids: tuple[str, ...] = ()
         self.device_info: dict[str, Any] = {}
         self.resource_baseline: dict[str, Any] = {}
-        self.resource_rtc_baseline: dict[str, Any] = {}
+        # Temporarily disabled pending future RTC/WebRTC optimization:
+        # self.resource_rtc_baseline: dict[str, Any] = {}
         self.resource_snapshot: dict[str, Any] = {}
         self.resource_snapshot_received_at: float | None = None
         self.resource_history: list[dict[str, Any]] = []
@@ -608,10 +609,11 @@ class DaemonApplicationTransport:
                     self.resource_baseline = snapshot
                     self._baseline_generation = self._resource_generation
                     self._baseline_device_id = self.device_info.get("device_id")
-                    self.resource_rtc_baseline = {}
+                    # Temporarily disabled pending future RTC/WebRTC optimization:
+                    # self.resource_rtc_baseline = {}
                     self.resource_history = []
-                elif snapshot.get("stage") == "rtc_pre_start":
-                    self.resource_rtc_baseline = snapshot
+                # elif snapshot.get("stage") == "rtc_pre_start":
+                #     self.resource_rtc_baseline = snapshot
                 self.resource_snapshot = snapshot
                 self.resource_snapshot_received_at = time.monotonic()
                 self._snapshot_generation = self._resource_generation

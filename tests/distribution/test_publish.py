@@ -73,8 +73,10 @@ def test_publish_only_uploads_source_and_returns_immutable_commit(
     assert "index.html" not in paths
 
 
-def test_publish_does_not_require_storefront_metadata(tmp_path: Path) -> None:
-    write_application(tmp_path, description="", author="", icon="", images=[])
+def test_publish_allows_empty_description_and_author_but_requires_icon_and_cover(
+    tmp_path: Path,
+) -> None:
+    write_application(tmp_path, description="", author="")
     hub = FakePublishHub()
 
     result = _publish(tmp_path, hub)
@@ -85,7 +87,40 @@ def test_publish_does_not_require_storefront_metadata(tmp_path: Path) -> None:
         "README.md",
         "app.json",
         "app.py",
+        "icon.png",
+        "cover.png",
     }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_missing"),
+    [
+        ({"icon": ""}, "icon"),
+        ({"images": []}, "images"),
+        ({"icon": "", "images": []}, "icon, images"),
+    ],
+)
+def test_publish_rejects_missing_icon_or_cover_before_remote_calls(
+    tmp_path: Path,
+    overrides: dict[str, object],
+    expected_missing: str,
+) -> None:
+    write_application(tmp_path, **overrides)
+    credentials = FakeCredentialStore(AccessToken("token"))
+    identity_hub = FakeIdentityHub()
+    hub = FakePublishHub()
+
+    with pytest.raises(ApplicationManifestError, match=expected_missing):
+        _publish(
+            tmp_path,
+            hub,
+            credentials=credentials,
+            identity_hub=identity_hub,
+        )
+
+    assert credentials.load_count == 0
+    assert identity_hub.calls == []
+    assert hub.calls == []
 
 
 def test_local_check_happens_before_credentials_or_remote_calls(

@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import logging
 from typing import Any
 
 from websockets.asyncio.server import ServerConnection
+from websockets.exceptions import ConnectionClosed
 
 from .device_state import DeviceConnectionStateRegistry
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ExternalClientRole(str, Enum):
@@ -125,7 +129,15 @@ class ExternalConnectionRegistry:
         for connection in list(self.connections_for(role)):
             if connection is exclude:
                 continue
-            await connection.websocket.send(frame)
+            try:
+                await connection.websocket.send(frame)
+            except (ConnectionClosed, OSError) as exc:
+                _LOGGER.debug(
+                    "Skipping frame delivery to closed %s connection (%s)",
+                    role.value,
+                    type(exc).__name__,
+                )
+                continue
             sent += 1
         return sent
 

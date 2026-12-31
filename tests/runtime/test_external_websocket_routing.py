@@ -4,6 +4,8 @@ import asyncio
 import json
 
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
 from watcherobot.protocol import FLAG_FIRST, FLAG_LAST, FRAME_RECORDING, build_wspk
 from watcherobot.runtime.daemon.connections import ExternalClientRole, ExternalWebSocketServer
@@ -378,5 +380,46 @@ def test_device_watchdog_aborts_on_probe_oserror_and_handles_missing_transport(m
 
         # Missing transport must not raise AttributeError on timeout/error
         await server._watch_device(FakeWebSocket(None))  # type: ignore[arg-type]
+
+    asyncio.run(scenario())
+
+
+def test_external_websocket_survives_downstream_connection_closed_during_routing() -> None:
+    async def scenario() -> None:
+        server = ExternalWebSocketServer(
+            host="127.0.0.1",
+            port=0,
+            hardware_hello_authorizer=_allow_hardware,
+        )
+        await server.start()
+        device = await _connect_as(server, "hardware")
+        desktop = await _connect_as(server, "desktop")
+
+        original_route = server.router.route_external
+        fail_first = True
+
+        async def flaky_route(connection, frame):
+            nonlocal fail_first
+            if fail_first and connection.role is ExternalClientRole.DEVICE:
+                fail_first = False
+                raise ConnectionClosedError(
+                    rcvd=None,
+                    sent=Close(1006, "downstream closed"),
+                )
+            return await original_route(connection, frame)
+
+        server.router.route_external = flaky_route  # type: ignore[method-assign]
+        try:
+            await device.send('{"type":"evt.test","data":{"seq":1}}')
+            await device.send('{"type":"evt.test","data":{"seq":2}}')
+            assert await asyncio.wait_for(desktop.recv(), timeout=1) == (
+                '{"type":"evt.test","data":{"seq":2}}'
+            )
+            assert device.close_code is None
+        finally:
+            server.router.route_external = original_route  # type: ignore[method-assign]
+            await device.close()
+            await desktop.close()
+            await server.stop()
 
     asyncio.run(scenario())

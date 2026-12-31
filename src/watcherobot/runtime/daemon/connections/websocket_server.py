@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import ipaddress
 import json
+import logging
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -41,6 +42,8 @@ from watcherobot.runtime.daemon.pairing.protocol import (
 )
 from watcherobot.runtime.daemon.pairing.session import PairingSessionError
 from watcherobot.runtime.daemon.routing.raw import RawFrameRouter
+
+_LOGGER = logging.getLogger(__name__)
 
 HardwareHelloAuthorizer = Callable[
     [HardwareHello, str],
@@ -305,7 +308,15 @@ class ExternalWebSocketServer:
                         )
                         if inspect.isawaitable(result):
                             await result
-                    await self.router.route_external(connection, frame)
+                    try:
+                        await self.router.route_external(connection, frame)
+                    except ConnectionClosed as exc:
+                        _LOGGER.debug(
+                            "Ignored downstream ConnectionClosed while routing external %s frame (%s)",
+                            connection.role.value,
+                            type(exc).__name__,
+                        )
+                        continue
             except ConnectionClosed:
                 pass
         finally:

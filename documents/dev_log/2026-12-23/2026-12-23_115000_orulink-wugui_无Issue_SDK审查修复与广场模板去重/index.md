@@ -27,3 +27,8 @@
 - `node --test tests/js/*.mjs`：225/225 通过。
 - `python -m pytest tests/test_release.py tests/provisioning examples/expression_lab/tests tests/runtime/test_device_mode_protocol.py tests/runtime/test_external_websocket_routing.py tests/runtime/test_lan_pairing_protocol.py tests/runtime/test_daemon_port_conflict.py tests/distribution/test_firmware_contract.py tests/distribution/test_firmware_brand_isolation.py tests/distribution/test_visual_templates.py tests/distribution/test_marketplace.py tests/distribution/test_application_images.py tests/firmware/test_firmware_cover.py tests/test_speech.py -q`：全部通过（exit 0）。
 - `python -m mypy src/watcherobot`：0 issues in 148 source files（exit 0）。
+
+## 后续变更
+
+- 2026-12-30｜部分替代：[2026-12-30_191900_wugui_无Issue_广场强制图标封面移除模板与拉取提速](../../2026-12-30/2026-12-30_191900_wugui_无Issue_广场强制图标封面移除模板与拉取提速/index.md)
+  - 变更说明：应用与固件发布/提交改为强制上传图标与封面，彻底移除 `visual_templates.py`、`assets/templates/` 与广场 `visual_templates` / `visual_template_category` 去重回填逻辑；本档案其余审查修复保持不变。

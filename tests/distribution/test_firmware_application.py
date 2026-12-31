@@ -92,6 +92,7 @@ def test_submission_uses_the_existing_application_catalog(
 
     project = tmp_path / "project"
     _write_source_v3(project)
+    (project / "icon.png").write_bytes(SAMPLE_COVER_BYTES)
     (project / "cover.png").write_bytes(SAMPLE_COVER_BYTES)
     path = project / "app.json"
     value = json.loads(path.read_bytes())
@@ -99,7 +100,7 @@ def test_submission_uses_the_existing_application_catalog(
         schema_version=3,
         description="Demo",
         author="Developer",
-        icon="",
+        icon="icon.png",
         images=["cover.png"],
         requires_firmware={"mode": "not_required"},
     )

@@ -1,5 +1,7 @@
 # SDK Test Bench
 
+> **当前状态（RTC 能力暂已停用）**：本版本 SDK 已暂时注释停用 RTC / WebRTC 接口（`ApplicationContext.rtc`、`Robot.resource_rtc_baseline`），测试台已同步隐藏实时视频（`Live Camera Preview`）、全双工通话（`Full-duplex Audio Call`）、综合通话场景（`Combined Scene`）及 `/api/rtc/*`、`/api/video/*`、`/api/diagnostics/rtc-*` 路由，并从 wheel 打包清单移出 RTC 专用前端脚本。下方原有关于 RTC、实时视频、组合通话及 `resource_rtc_baseline` 的章节作为历史说明留档保留，待后续专项优化重新启用。
+
 RTC 短暂断连不再立即结束会话：浏览器 `disconnected` 有 3 秒原连接恢复窗口，期间继续控制心跳；恢复后继续通话，超时或明确 `failed/closed` 仍执行原有安全释放。页面退出会撤销恢复计时器，旧连接计时器不能终止新会话。不自动重新配对或重播动作。设备端已经发出失败、心跳超时或浏览器握手失败不属于该宽限，真实故障仍须结合设备日志排查。
 
 网页将两种屏幕能力分别命名为“SD 动画播放”和“实时程序表情”。组合通话入口显示

@@ -14,6 +14,9 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).parents[1]
 LAB_ROOT = ROOT / "examples" / "sdk_media_lab"
+_SKIP_RTC = pytest.mark.skip(
+    reason="RTC/WebRTC is temporarily disabled pending future optimization"
+)
 
 
 class FakeFaceTracking:
@@ -435,13 +438,14 @@ def test_status_exposes_device_resource_snapshot_outside_rtc(tmp_path: Path) -> 
 
     assert status["resources"] == {
         "baseline": service._robot.resource_baseline,
-        "rtc_baseline": service._robot.resource_rtc_baseline,
+        # Temporarily disabled pending future RTC/WebRTC optimization:
+        # "rtc_baseline": service._robot.resource_rtc_baseline,
         "current": service._robot.resource_snapshot,
         "generation": None,
         "history": service._robot.resource_history,
         "telemetry": {"status": "available", "age_seconds": pytest.approx(0.0, abs=0.1)},
     }
-    assert status["rtc"]["stats"] == {}
+    assert "rtc" not in status
     assert status["animations"] == ["boot", "happy", "thinking", "standby_little4"]
 
 
@@ -521,6 +525,7 @@ def test_sd_baseline_http_owns_fixed_animation_until_confirmed_stop(tmp_path):
         service.start_sd_baseline()
 
 
+@_SKIP_RTC
 @pytest.mark.parametrize("rtc_first", [False, True])
 def test_sd_baseline_coexists_with_full_duplex_rtc_and_recording(tmp_path, rtc_first):
     module = _load_service_module()
@@ -568,6 +573,7 @@ def test_sd_baseline_unconfirmed_stop_retains_lease_for_retry(tmp_path, uncertai
     assert not service.status()["resource_owners"]
 
 
+@_SKIP_RTC
 def test_sd_baseline_shutdown_stops_rtc_before_display(tmp_path):
     module = _load_service_module()
     robot = _sd_baseline_robot()
@@ -594,6 +600,7 @@ def test_sd_baseline_shutdown_stops_rtc_before_display(tmp_path):
     assert not service.status()["resource_owners"]
 
 
+@_SKIP_RTC
 @pytest.mark.parametrize("api_prefix", ["rtc", "video"])
 def test_scoped_rtc_stop_cannot_stop_later_external_session(tmp_path, api_prefix):
     module = _load_service_module()
@@ -614,6 +621,7 @@ def test_scoped_rtc_stop_cannot_stop_later_external_session(tmp_path, api_prefix
     assert client.post(f"{prefix}/stop").json() == {"stopped": True}
 
 
+@_SKIP_RTC
 def test_scoped_rtc_stop_timeout_preserves_owner_for_confirmed_retry(tmp_path):
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -636,6 +644,7 @@ def test_scoped_rtc_stop_timeout_preserves_owner_for_confirmed_retry(tmp_path):
     assert service.status()["rtc"]["active"] is True
 
 
+@_SKIP_RTC
 def test_cancelled_microphone_attempt_has_no_rtc_stop_ownership(tmp_path):
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -680,6 +689,7 @@ def test_sd_baseline_requires_firmware_capability_and_fixed_asset(tmp_path, miss
     assert not service.status()["resource_owners"]
 
 
+@_SKIP_RTC
 def test_procedural_scene_allows_audio_rtc_and_plain_photo_together(tmp_path):
     module = _load_service_module()
     robot = _procedural_robot()
@@ -761,6 +771,7 @@ def test_procedural_disconnect_stops_on_reconnect_and_application_shutdown(tmp_p
     assert robot.expression_runtime.calls == [True, False, True, False]
 
 
+@_SKIP_RTC
 def test_procedural_video_still_conflicts_with_camera(tmp_path):
     module = _load_service_module()
     service = _service(module, tmp_path, _procedural_robot())
@@ -1010,7 +1021,7 @@ def test_recording_baseline_requires_daemon_and_sdk_identity_agreement(tmp_path,
     assert service.scenario_report()["summary"]["baseline_comparable"] is (daemon_device == "watcher-test")
 
 
-@pytest.mark.parametrize("failing_reader", ["resource", "rtc"])
+@pytest.mark.parametrize("failing_reader", ["resource", pytest.param("rtc", marks=_SKIP_RTC)])
 def test_stopping_recording_survives_final_sample_failure(tmp_path, failing_reader):
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -1036,16 +1047,16 @@ def test_late_final_sample_error_cannot_annotate_new_recording(tmp_path):
     service.start_scenario_recording(label="old")
     service._recording_last_sample_at = None
     entered, release = threading.Event(), threading.Event()
-    snapshot = service._rtc.snapshot
+    original_procedural = service.procedural_status
 
-    def fail_old_snapshot():
+    def fail_old_snapshot(**kwargs):
         if threading.current_thread().name == "old-stopper":
             entered.set()
             assert release.wait(timeout=3.0)
             raise RuntimeError("old final sample failed")
-        return snapshot()
+        return original_procedural(**kwargs)
 
-    service._rtc.snapshot = fail_old_snapshot
+    service.procedural_status = fail_old_snapshot
     worker = threading.Thread(target=service.stop_scenario_recording, name="old-stopper")
     worker.start()
     assert entered.wait(timeout=1.0)
@@ -1107,18 +1118,18 @@ def test_completed_recording_stop_preserves_first_final_result(tmp_path, failing
     service.start_scenario_recording()
     service._recording_last_sample_at = None
     entered, release = threading.Event(), threading.Event()
-    original = service._rtc.snapshot
+    original = service.procedural_status
 
-    def snapshot():
+    def snapshot(**kwargs):
         if threading.current_thread().name == "late-stop":
             entered.set()
             assert release.wait(timeout=3.0)
             raise RuntimeError("late sample unavailable")
         if failing:
             raise RuntimeError("first sample unavailable")
-        return original()
+        return original(**kwargs)
 
-    service._rtc.snapshot = snapshot
+    service.procedural_status = snapshot
     worker = threading.Thread(target=service.stop_scenario_recording, name="late-stop")
     worker.start()
     assert entered.wait(timeout=1.0)
@@ -1357,7 +1368,7 @@ def test_scene_recording_is_bounded_and_exports_missing_telemetry_honestly(tmp_p
     assert report["samples"][0]["resources"]["sequence"] == 2
     assert report["summary"]["memory"]["internal"]["free_bytes_min"] == 197
     assert "dma" not in report["summary"]["memory"]
-    assert report["samples"][0]["rtc"]["stats"] == {}
+    assert "rtc" not in report["samples"][0]
 
 
 def test_scene_recording_marks_repeated_snapshot_stale(tmp_path, monkeypatch):
@@ -1468,6 +1479,7 @@ def _client_for_service(module: ModuleType, tmp_path: Path, service: object) -> 
     return TestClient(module.create_web_app(service, web_root=web_root))
 
 
+@_SKIP_RTC
 def test_rtc_diagnostic_speech_serves_only_the_bundled_fixture(tmp_path: Path) -> None:
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -1949,6 +1961,7 @@ def test_animation_ui_uses_the_device_catalog_and_supports_prefetched_shuffle_ba
     assert "const nextId = randomState.remainingIds[0] || null;" in javascript
 
 
+@_SKIP_RTC
 def test_rtc_media_lease_allows_motion_lights_and_animation(tmp_path: Path) -> None:
     module = _load_service_module()
     robot = _robot()
@@ -1966,6 +1979,7 @@ def test_rtc_media_lease_allows_motion_lights_and_animation(tmp_path: Path) -> N
     }
 
 
+@_SKIP_RTC
 def test_audio_rtc_allows_photo_but_rejects_standalone_audio_actions(tmp_path: Path) -> None:
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -1978,6 +1992,7 @@ def test_audio_rtc_allows_photo_but_rejects_standalone_audio_actions(tmp_path: P
         service.record_microphone(duration=1.0)
 
 
+@_SKIP_RTC
 def test_video_rtc_allows_one_standalone_audio_direction_at_a_time(tmp_path: Path) -> None:
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -1989,6 +2004,7 @@ def test_video_rtc_allows_one_standalone_audio_direction_at_a_time(tmp_path: Pat
         service.capture_photo()
 
 
+@_SKIP_RTC
 @pytest.mark.parametrize("action", ["play_audio", "capture_photo", "record_microphone"])
 def test_combined_rtc_rejects_every_standalone_media_action(tmp_path: Path, action: str) -> None:
     module = _load_service_module()
@@ -2201,6 +2217,7 @@ def test_audio_latency_diagnostics_expose_the_browser_minimum_buffer() -> None:
     assert "minimum ${browserLatency.minimumMs} ms" in javascript
 
 
+@_SKIP_RTC
 def test_live_video_http_contract_forwards_browser_signaling_and_heartbeat(
     tmp_path: Path,
 ) -> None:
@@ -2251,6 +2268,7 @@ def test_live_video_http_contract_forwards_browser_signaling_and_heartbeat(
     ]
 
 
+@_SKIP_RTC
 def test_full_duplex_audio_http_contract_starts_audio_rtc_session(tmp_path: Path) -> None:
     module = _load_service_module()
     rtc = FakeRtc()
@@ -2270,6 +2288,7 @@ def test_full_duplex_audio_http_contract_starts_audio_rtc_session(tmp_path: Path
     assert rtc.calls == [("start", "audio"), ("stop", None)]
 
 
+@_SKIP_RTC
 def test_combined_rtc_http_contract_uses_one_audio_video_session(tmp_path: Path) -> None:
     module = _load_service_module()
     rtc = FakeRtc()
@@ -2295,12 +2314,14 @@ def test_combined_rtc_http_contract_uses_one_audio_video_session(tmp_path: Path)
     assert rtc.calls == [("start", "av"), ("stop", None)]
 
 
+@_SKIP_RTC
 def test_media_lab_keeps_audio_capability_compatible_with_older_sdk_runtime() -> None:
     module = _load_service_module()
 
     assert module.RTC_AUDIO_CAPABILITY == "rtc.audio.full_duplex.v1"
 
 
+@_SKIP_RTC
 def test_full_duplex_audio_requires_explicit_firmware_capability(tmp_path: Path) -> None:
     module = _load_service_module()
     robot = _robot()
@@ -2318,6 +2339,7 @@ def test_full_duplex_audio_requires_explicit_firmware_capability(tmp_path: Path)
     assert response.json()["error"] == "rtc_unavailable"
 
 
+@_SKIP_RTC
 def test_combined_rtc_mode_requires_both_audio_and_video_capabilities(tmp_path: Path) -> None:
     module = _load_service_module()
     robot = _robot()
@@ -2328,6 +2350,7 @@ def test_combined_rtc_mode_requires_both_audio_and_video_capabilities(tmp_path: 
         service.start_live_video(mode="av")
 
 
+@_SKIP_RTC
 def test_rtc_start_rejection_exposes_busy_owner_and_releases_media_lease(tmp_path: Path) -> None:
     module = _load_service_module()
 
@@ -2360,6 +2383,7 @@ def test_rtc_start_rejection_exposes_busy_owner_and_releases_media_lease(tmp_pat
     assert rtc.calls == [("start", "video")]
 
 
+@_SKIP_RTC
 def test_live_video_requires_explicit_firmware_capability(tmp_path: Path) -> None:
     module = _load_service_module()
     robot = _robot()
@@ -2377,6 +2401,7 @@ def test_live_video_requires_explicit_firmware_capability(tmp_path: Path) -> Non
     assert response.json()["error"] == "rtc_unavailable"
 
 
+@_SKIP_RTC
 def test_live_video_stop_failure_keeps_camera_exclusive_but_not_speaker(tmp_path: Path) -> None:
     module = _load_service_module()
     rtc = FakeRtc()
@@ -2396,6 +2421,7 @@ def test_live_video_stop_failure_keeps_camera_exclusive_but_not_speaker(tmp_path
     assert service.play_audio()["bytes"] > 0
 
 
+@_SKIP_RTC
 def test_rtc_failure_event_keeps_camera_exclusive_until_device_reports_stopped(
     tmp_path: Path,
 ) -> None:
@@ -2422,6 +2448,7 @@ def test_rtc_failure_event_keeps_camera_exclusive_until_device_reports_stopped(
     assert service.status()["resource_owners"] == {}
 
 
+@_SKIP_RTC
 def test_live_video_offline_cleanup_resets_rtc_before_releasing_media_lock(tmp_path: Path) -> None:
     module = _load_service_module()
     rtc = FakeRtc()
@@ -2453,6 +2480,7 @@ def test_live_video_offline_cleanup_resets_rtc_before_releasing_media_lock(tmp_p
     assert restarted["session"]["active"] is True
 
 
+@_SKIP_RTC
 def test_maintenance_does_not_release_camera_lock_while_live_video_is_starting(
     tmp_path: Path,
 ) -> None:
@@ -2603,6 +2631,7 @@ def test_media_lab_stop_closes_browser_media_before_waiting_for_device_release()
     assert "elements.stopRtcAudioButton.disabled = !hadAudio || !state.rtc.peer" not in stop_body
 
 
+@_SKIP_RTC
 def test_media_lab_keeps_rtc_start_controls_disabled_until_teardown_finishes() -> None:
     javascript = LAB_ROOT.joinpath("web", "app.js").read_text(encoding="utf-8")
     render_body = javascript.split("function renderStatus(status)", 1)[1].split(
@@ -2783,7 +2812,7 @@ def test_local_ui_uses_english_source_copy_without_chinese_hardcoding() -> None:
     assert 'resource: "light"' in javascript
     assert 'resource: "animation"' in javascript
     assert 'resources: ["microphone", "speaker"]' in javascript
-    assert "resources: controls.photoResources" in javascript
+    assert 'resources: ["camera"]' in javascript
     assert javascript.count('resources: ["microphone", "speaker"]') == 2
     assert 'path: "/api/actions/stop-audio"' in javascript
     assert 'path: "/api/controls/motion/stop"' in javascript
@@ -2809,6 +2838,7 @@ def test_media_lab_csp_allows_direct_device_websocket(tmp_path: Path) -> None:
     assert "'unsafe-eval'" not in response.headers["content-security-policy"]
 
 
+@_SKIP_RTC
 def test_local_rtc_diagnostic_upload_is_bounded_and_names_are_scoped(tmp_path: Path) -> None:
     module = _load_service_module()
     service = _service(module, tmp_path)
@@ -2825,6 +2855,7 @@ def test_local_rtc_diagnostic_upload_is_bounded_and_names_are_scoped(tmp_path: P
     assert client.post("/api/diagnostics/rtc-audio/report", json={"recordingId": recording_id, "samples": []}).status_code == 409
 
 
+@_SKIP_RTC
 def test_partial_and_parallel_diagnostic_batches_do_not_mix_or_replace_complete_results(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     module = _load_service_module()
@@ -3037,15 +3068,15 @@ def test_old_scenario_sample_cannot_enter_a_new_recording(tmp_path, stopping):
     service.start_scenario_recording(label="old")
     service._recording_last_sample_at = None
     entered, release = threading.Event(), threading.Event()
-    original = service._rtc.snapshot
+    original = service.procedural_status
 
-    def snapshot():
+    def snapshot(**kwargs):
         if threading.current_thread().name == "old-sampler":
             entered.set()
             assert release.wait(timeout=3.0)
-        return original()
+        return original(**kwargs)
 
-    service._rtc.snapshot = snapshot
+    service.procedural_status = snapshot
     worker = threading.Thread(target=service.stop_scenario_recording if stopping else service._sample_scenario, name="old-sampler")
     worker.start()
     assert entered.wait(timeout=1.0)

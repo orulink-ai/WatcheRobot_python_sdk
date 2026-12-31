@@ -67,9 +67,10 @@ def test_media_lab_is_ready_for_marketplace_distribution() -> None:
     entrypoint = root.joinpath("app.py").read_text(encoding="utf-8")
 
     assert manifest["name"] == "SDK Test Bench"
-    assert manifest["version"] == "1.1.0"
+    assert manifest["version"] == "1.1.1"
     assert manifest["author"] == "Orulink AI"
     assert manifest["description"].startswith("Validate WatcheRobot")
+    assert "RTC" not in manifest["description"]
     assert manifest["icon"] == "icon.svg"
     assert root.joinpath(manifest["icon"]).is_file()
     assert root.joinpath("assets", "sample_speech.wav").is_file()

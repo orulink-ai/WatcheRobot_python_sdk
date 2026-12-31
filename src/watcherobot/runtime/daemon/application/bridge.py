@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from typing import ParamSpec
@@ -20,6 +21,7 @@ from .session import (
 
 
 Frame = str | bytes
+_LOGGER = logging.getLogger(__name__)
 FrameCallback = Callable[
     [ApplicationChannel, Frame],
     Awaitable[object] | None,
@@ -170,7 +172,12 @@ class LocalWebSocketApplicationBridge(ApplicationBridge):
             raise ChannelNotConnectedError(
                 f"Application channel is not connected: {channel.value}"
             )
-        await connection.send(frame)
+        try:
+            await connection.send(frame)
+        except (ConnectionClosed, OSError) as exc:
+            raise ChannelNotConnectedError(
+                f"Application channel is not connected: {channel.value}"
+            ) from exc
 
     async def _handle_connection(
         self,
@@ -203,7 +210,18 @@ class LocalWebSocketApplicationBridge(ApplicationBridge):
         try:
             try:
                 async for frame in connection:
-                    await _invoke_callback(self._on_frame, channel, frame)
+                    try:
+                        await _invoke_callback(self._on_frame, channel, frame)
+                    except ConnectionClosed as exc:
+                        # A downstream external peer disconnecting while a frame
+                        # is being forwarded must never tear down the
+                        # Application's own bridge channel.
+                        _LOGGER.debug(
+                            "Ignored downstream ConnectionClosed while routing %s frame (%s)",
+                            channel.value,
+                            type(exc).__name__,
+                        )
+                        continue
             except ConnectionClosed:
                 pass
         finally:

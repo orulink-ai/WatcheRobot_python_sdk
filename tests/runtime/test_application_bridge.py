@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 
 from watcherobot.runtime.daemon.application.bridge import (
+    ChannelNotConnectedError,
     LocalWebSocketApplicationBridge,
 )
 from watcherobot.runtime.daemon.application.session import (
@@ -119,5 +122,92 @@ def test_local_bridge_rejects_invalid_run_credential() -> None:
             assert registry.active_run.connected_channels == set()
         finally:
             await bridge.stop()
+
+    asyncio.run(scenario())
+
+
+def test_local_bridge_survives_downstream_connection_closed_in_on_frame() -> None:
+    async def scenario() -> None:
+        received: asyncio.Queue[tuple[ApplicationChannel, str | bytes]] = (
+            asyncio.Queue()
+        )
+        lost_channels: list[ApplicationChannel] = []
+        fail_first = True
+
+        async def on_frame(channel: ApplicationChannel, frame: str | bytes) -> None:
+            nonlocal fail_first
+            if fail_first:
+                fail_first = False
+                raise ConnectionClosedError(
+                    rcvd=None,
+                    sent=Close(1006, "downstream device aborted"),
+                )
+            await received.put((channel, frame))
+
+        registry = ApplicationSessionRegistry(current_app="watcher_default")
+        run = registry.begin_start()
+        bridge = LocalWebSocketApplicationBridge(
+            registry=registry,
+            on_frame=on_frame,
+            on_channel_lost=lost_channels.append,
+        )
+        await bridge.start()
+
+        try:
+            async with (
+                connect(
+                    bridge.channel_url(
+                        ApplicationChannel.DESKTOP,
+                        credential=run.credential,
+                    )
+                ) as desktop,
+                connect(
+                    bridge.channel_url(
+                        ApplicationChannel.DEVICE,
+                        credential=run.credential,
+                    )
+                ) as device,
+            ):
+                assert run.state is ApplicationState.RUNNING
+
+                # First frame triggers a downstream ConnectionClosed inside on_frame;
+                # the Application bridge channel must stay open and keep routing.
+                await device.send('{"type":"ctrl.expr","data":{"seq":1}}')
+                await device.send('{"type":"ctrl.expr","data":{"seq":2}}')
+
+                assert await asyncio.wait_for(received.get(), timeout=1) == (
+                    ApplicationChannel.DEVICE,
+                    '{"type":"ctrl.expr","data":{"seq":2}}',
+                )
+                assert lost_channels == []
+                assert run.state is ApplicationState.RUNNING
+                assert desktop.close_code is None
+                assert device.close_code is None
+        finally:
+            await bridge.stop()
+
+    asyncio.run(scenario())
+
+
+def test_local_bridge_send_to_application_maps_closed_socket_to_channel_not_connected() -> None:
+    async def scenario() -> None:
+        registry = ApplicationSessionRegistry(current_app="watcher_default")
+        registry.begin_start()
+        bridge = LocalWebSocketApplicationBridge(registry=registry)
+
+        class _ClosedConnection:
+            async def send(self, _frame: str | bytes) -> None:
+                raise ConnectionClosedError(
+                    rcvd=None,
+                    sent=Close(1006, "closed"),
+                )
+
+        bridge._connections[ApplicationChannel.DEVICE] = _ClosedConnection()  # type: ignore[assignment]
+        try:
+            await bridge.send_to_application(ApplicationChannel.DEVICE, "ping")
+        except ChannelNotConnectedError:
+            pass
+        else:
+            raise AssertionError("Expected ChannelNotConnectedError")
 
     asyncio.run(scenario())

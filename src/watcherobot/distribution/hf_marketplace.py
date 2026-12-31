@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -88,6 +89,43 @@ def read_catalog_snapshot_directory(
     return tuple(entries)
 
 
+def read_catalog_snapshot_assets(
+    downloaded_root: object,
+    *,
+    normalized_prefix: str,
+    commit: str,
+) -> dict[str, bytes]:
+    """Read bounded image assets under ``<prefix>**/assets/*`` from an HF snapshot."""
+    if not isinstance(downloaded_root, str) or not downloaded_root:
+        return {}
+    if not Path(downloaded_root).is_dir():
+        return {}
+    root_path = Path(downloaded_root).resolve(strict=True)
+    prefix_dir = root_path / Path(*normalized_prefix.strip("/").split("/"))
+    assets: dict[str, bytes] = {}
+    image_suffixes = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+    if prefix_dir.is_dir() and prefix_dir.resolve() == prefix_dir:
+        for file_path in sorted(prefix_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            if file_path.suffix.lower() not in image_suffixes:
+                continue
+            rel_path = file_path.relative_to(root_path).as_posix()
+            if "/assets/" not in rel_path:
+                continue
+            content_path = file_path
+            if file_path.is_symlink():
+                blob = _catalog_blob(file_path, root_path, commit)
+                if blob is None:
+                    continue
+                content_path = blob
+            try:
+                assets[rel_path] = _read_downloaded_file(str(content_path))
+            except HubInvalidResponse:
+                continue
+    return assets
+
+
 _FULL_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 _METADATA_REMOVE_ATTEMPTS = 5
 _METADATA_REMOVE_DELAY_SECONDS = 0.1
@@ -98,8 +136,24 @@ PublicApiFactory = Callable[[], Any]
 class HuggingFaceMarketplaceHubClient:
     """Read public catalog and Space files without any user credential."""
 
+    supports_marketplace_cache: bool = True
+
     def __init__(self, *, api_factory: PublicApiFactory | None = None) -> None:
         self._api_factory = api_factory or _default_api_factory
+        self._verified_space_commits: set[tuple[str, str]] = set()
+        self._verify_lock = threading.Lock()
+
+    def latest_catalog_commit(self, *, repo_id: str) -> str:
+        api = self._api_factory()
+        try:
+            info = api.repo_info(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision="main",
+            )
+        except Exception as exc:
+            _raise_public_error(exc, not_found="repository")
+        return _full_commit(getattr(info, "sha", None))
 
     def read_public_catalog(
         self,
@@ -168,6 +222,48 @@ class HuggingFaceMarketplaceHubClient:
             _raise_public_error(exc, not_found="file")
         return CatalogDirectoryDocument(commit=commit, files=files)
 
+    def read_public_catalog_directory_with_assets(
+        self,
+        *,
+        repo_id: str,
+        prefix: str,
+    ) -> tuple[CatalogDirectoryDocument, dict[str, bytes]]:
+        normalized_prefix = prefix.strip("/") + "/"
+        _validate_repo_path(f"{normalized_prefix}entry.json")
+        api = self._api_factory()
+        try:
+            info = api.repo_info(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision="main",
+            )
+            commit = _full_commit(getattr(info, "sha", None))
+            downloaded_root = api.snapshot_download(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision=commit,
+                allow_patterns=[
+                    f"{normalized_prefix}*.json",
+                    f"{normalized_prefix}**/*.json",
+                    f"{normalized_prefix}**/assets/*",
+                ],
+            )
+            files = read_catalog_snapshot_directory(
+                downloaded_root,
+                normalized_prefix=normalized_prefix,
+                commit=commit,
+            )
+            assets = read_catalog_snapshot_assets(
+                downloaded_root,
+                normalized_prefix=normalized_prefix,
+                commit=commit,
+            )
+        except HubInvalidResponse:
+            raise
+        except Exception as exc:
+            _raise_public_error(exc, not_found="file")
+        return CatalogDirectoryDocument(commit=commit, files=files), assets
+
     def read_repository_file(
         self,
         *,
@@ -178,11 +274,17 @@ class HuggingFaceMarketplaceHubClient:
         expected_commit = _full_commit(commit)
         _validate_repo_path(path)
         api = self._api_factory()
-        _require_exact_space_commit(
-            api,
-            repo_id=repo_id,
-            commit=expected_commit,
-        )
+        key = (repo_id, expected_commit)
+        with self._verify_lock:
+            verified = key in self._verified_space_commits
+        if not verified:
+            _require_exact_space_commit(
+                api,
+                repo_id=repo_id,
+                commit=expected_commit,
+            )
+            with self._verify_lock:
+                self._verified_space_commits.add(key)
         try:
             downloaded = api.hf_hub_download(
                 repo_id=repo_id,

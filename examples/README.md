@@ -63,9 +63,10 @@ Application templates remain available.
   streaming, JPEG capture, microphone recording, artifacts, and diagnostics.
 - [`robot_intercom`](robot_intercom/README.md): a standalone LAN intercom with
   two-way original audio, playback-driven mouth animation, and button-triggered
-  JPEG capture. Run `watcherobot app run ./examples/robot_intercom` from this
-  checkout; it is published independently and is not added to the bundled demo
-  menu. See the [hardware and distribution record](../docs/robot-intercom-acceptance.zh-CN.md).
+  JPEG capture. **Temporarily unavailable** because SDK RTC/WebRTC
+  (`ApplicationContext.rtc`) is currently disabled pending future optimization;
+  the source is kept in-tree for restoration and is not added to the bundled
+  demo menu. See the [hardware and distribution record](../docs/robot-intercom-acceptance.zh-CN.md).
 
 `vision_debug_lab` has been retired. The examples above do not replace all of its
 dataset-recording and diagnostic-export workflows; see the
