@@ -684,6 +684,7 @@ class DaemonRuntime:
             else None
         )
         device["preview_transport"] = self.preview_udp.snapshot()
+        device["lan"] = self.pairing_udp.lan_diagnostics()
         return {"device": device}
 
     async def _authorize_hardware_hello(

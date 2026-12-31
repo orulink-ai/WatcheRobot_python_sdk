@@ -15,6 +15,28 @@ _LOGGER = logging.getLogger(__name__)
 SIO_UDP_CONNRESET = 0x9800000C
 
 
+def select_windows_ipv4_interface(sock: socket.socket, alias: str) -> None:
+    """Keep outbound pairing traffic on the adapter owning this socket's source IP."""
+    if sys.platform != "win32":
+        return
+    # psutil returns the localized friendly alias, whereas socket.if_nametoindex
+    # expects the Windows system interface name (e.g. ethernet_0).
+    try:
+        iphlp = ctypes.WinDLL("iphlpapi")
+        luid = ctypes.c_uint64()
+        index = ctypes.c_uint32()
+        result = iphlp.ConvertInterfaceAliasToLuid(ctypes.c_wchar_p(alias), ctypes.byref(luid))
+        if not result:
+            result = iphlp.ConvertInterfaceLuidToIndex(ctypes.byref(luid), ctypes.byref(index))
+        if result or not index.value:
+            _LOGGER.debug("IPv4 interface index unavailable for %s (%s)", alias, result)
+            return
+        # IP_UNICAST_IF in ws2ipdef.h takes a DWORD in network byte order.
+        sock.setsockopt(socket.IPPROTO_IP, 31, index.value.to_bytes(4, "big"))
+    except (OSError, AttributeError) as exc:
+        _LOGGER.warning("Using source IP binding only on %s: %s", alias, exc)
+
+
 def disable_windows_udp_connreset(sock: socket.socket) -> bool:
     """Disable WSAECONNRESET (WinError 10054) on a Windows UDP socket; no-op elsewhere."""
     if sys.platform != "win32":

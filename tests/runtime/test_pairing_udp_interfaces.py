@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 
 import pytest
@@ -101,6 +102,62 @@ def lan(
         netmask=netmask,
         broadcast_ip=broadcast_ip,
     )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows IP_UNICAST_IF")
+def test_windows_pairing_sockets_pin_each_available_adapter_without_sending() -> None:
+    async def scenario() -> None:
+        async def receive(_data: bytes, _address: tuple[str, int]) -> bool:
+            return False
+
+        interfaces = collect_lan_interfaces()
+        if not interfaces:
+            pytest.skip("no active IPv4 adapter")
+        indices: dict[str, int] = {}
+        for interface in interfaces:
+            channel = await PairingUdpChannel.open(interface, 0, receive)
+            try:
+                assert channel._transport is not None
+                sock = channel._transport.get_extra_info("socket")
+                # Winsock returns the index in host order, unlike setsockopt.
+                index = sock.getsockopt(socket.IPPROTO_IP, 31)
+                assert index in dict(socket.if_nameindex())
+                indices[interface.interface_name] = index
+            finally:
+                channel.close()
+        assert len(set(indices.values())) == len(indices)
+
+    asyncio.run(scenario())
+
+
+def test_lan_precedes_tunnel_for_overlapping_subnet_even_after_hotplug() -> None:
+    async def scenario() -> None:
+        tun = lan("A-VPN", "192.168.1.9", "192.168.1.255")
+        wifi = lan("Wi-Fi", "192.168.1.20", "192.168.1.255")
+        visible = [tun]
+        factory = FakeChannelFactory()
+        session = make_session()
+        service = PairingUdpService(session=session, interface_provider=lambda: tuple(visible),
+                                    channel_factory=factory, clock=lambda: 1.0)
+        await service.start()
+        try:
+            visible.append(wifi)
+            await service.refresh_channels()
+            session.start_pairing(pairing_code="123456", target_mode="desktop_link",
+                                  websocket_port=8765, now=1.0)
+            service.activate(peer_ip="192.168.1.42")
+            await service.broadcast_once()
+            assert factory.created[1].unicasts
+            assert not factory.created[0].unicasts
+            assert factory.created[0].broadcasts
+            assert service.lan_diagnostics()["lan_interfaces"] == 1
+            visible.remove(wifi)
+            await service.refresh_channels()
+            assert service.lan_diagnostics()["lan_interfaces"] == 0
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
 
 
 def test_collect_lan_interfaces_keeps_same_broadcast_on_distinct_interfaces() -> None:
