@@ -23,9 +23,11 @@ from dataclasses import dataclass, replace
 from ipaddress import AddressValueError, IPv4Address
 from pathlib import Path
 
+from watcherobot.runtime.daemon.pairing.protocol import ACCOUNT_DEVICE_ID_PATTERN
+
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-_DEVICE_ID = re.compile(r"^WR(?:-[0-9A-F]{4}){4}$")
+_DEVICE_ID = ACCOUNT_DEVICE_ID_PATTERN
 _STORE_VERSION = 1
 _TARGET_MODES = frozenset({"desktop_link", "python_sdk"})
 

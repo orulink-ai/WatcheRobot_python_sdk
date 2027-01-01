@@ -724,7 +724,11 @@ class PairingUdpService:
             channels_to_try = (
                 [matched]
                 if matched is not None
-                else [self._channels[iface] for iface in self.active_interfaces]
+                else [
+                    ch
+                    for iface in self.active_interfaces
+                    if (ch := self._channels.get(iface)) is not None
+                ]
             )
             if not channels_to_try:
                 return False
@@ -745,9 +749,11 @@ class PairingUdpService:
 
         sent = False
         for interface in self.active_interfaces:
-            channel = self._channels[interface]
+            broadcast_channel = self._channels.get(interface)
+            if broadcast_channel is None:
+                continue
             try:
-                channel.send_broadcast(datagram)
+                broadcast_channel.send_broadcast(datagram)
             except (OSError, RuntimeError) as exc:
                 self._channel_errors[interface] = str(exc)
                 self._emit_event(
@@ -786,7 +792,11 @@ class PairingUdpService:
             channels_to_try = (
                 [matched]
                 if matched is not None
-                else [self._channels[iface] for iface in self.active_interfaces]
+                else [
+                    ch
+                    for iface in self.active_interfaces
+                    if (ch := self._channels.get(iface)) is not None
+                ]
             )
             sent = False
             for channel in channels_to_try:
@@ -812,19 +822,21 @@ class PairingUdpService:
             self._unicast_probe = False
         target_channel, target_peer_ip = self._probe_target()
         for interface in self.active_interfaces:
-            channel = self._channels[interface]
+            iface_channel = self._channels.get(interface)
+            if iface_channel is None:
+                continue
             interface_datagram = datagram
             if interface_datagram is None:
                 interface_datagram = encode_udp_message(
                     self._session.account_request_for_interface(interface.local_ip),
                 )
-            if channel is target_channel and target_peer_ip and (
+            if iface_channel is target_channel and target_peer_ip and (
                 not account_scan or self._probe_count < _ACCOUNT_PROBE_LIMIT
             ):
                 if account_scan:
                     self._probe_count += 1
                 try:
-                    channel.send_unicast(interface_datagram, (target_peer_ip, PAIRING_UDP_PORT))
+                    iface_channel.send_unicast(interface_datagram, (target_peer_ip, PAIRING_UDP_PORT))
                 except (OSError, RuntimeError) as exc:
                     self._channel_errors[interface] = str(exc)
                     if account_scan and not self._unicast_probe and self._probe_status != "reply_rejected":
@@ -838,13 +850,13 @@ class PairingUdpService:
                     self._unicast_probe = True
                     sent = True
             try:
-                channel.send_broadcast(interface_datagram)
+                iface_channel.send_broadcast(interface_datagram)
             except (OSError, RuntimeError) as exc:
                 self._channel_errors[interface] = str(exc)
                 # Broadcast may be prohibited even though directed UDP works.
                 # Keep the receiving socket alive for the pending reply.
-                if channel is not target_channel or not self._unicast_probe:
-                    channel.close()
+                if iface_channel is not target_channel or not self._unicast_probe:
+                    iface_channel.close()
                     self._channels.pop(interface, None)
                     if self._selected_interface == interface:
                         self._selected_interface = None

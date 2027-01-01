@@ -367,7 +367,8 @@ def test_session_confirm_ecdh_lifecycle_and_mcp_key() -> None:
     assert session.state is DevicePairingState.DISCOVERING
     assert session.confirming is True
     assert session.confirm_pending is False
-    assert session.local_device_id == DEVICE_ID_A
+    assert session.confirm_target_device_id == DEVICE_ID_A
+    assert session.local_device_id is None
 
     # Pending notification from robot
     session.mark_confirm_pending(
@@ -1051,3 +1052,179 @@ def test_local_disconnect_revokes_mcp_key_pauses_reunite_and_guards_account_sess
             await runtime.stop()
 
     asyncio.run(scenario())
+
+
+def test_confirm_target_isolated_from_remembered_bindings_and_local_disconnect(
+    tmp_path: Path,
+) -> None:
+    """Confirming an already-remembered device must never let disconnect wipe its binding."""
+
+    async def scenario() -> None:
+        clock = FakeClock(400.0)
+        app_dir = tmp_path / "apps"
+        app_dir.mkdir()
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+
+        async def factory(interface: PairingUdpInterface, _port: int, handler: Any) -> FakeChannel:
+            return FakeChannel(interface, handler)
+
+        store = DeviceBindingsStore(tmp_path / "state")
+        secret_a = "a1" * 32
+        secret_b = "b2" * 32
+        store.upsert_device(
+            DeviceBinding(
+                binding_secret=secret_b,
+                target_mode=LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+                last_peer_ip="192.168.1.60",
+                last_ws_port=8765,
+                device_id=DEVICE_ID_B,
+            )
+        )
+        store.upsert_device(
+            DeviceBinding(
+                binding_secret=secret_a,
+                target_mode=LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+                last_peer_ip="192.168.1.50",
+                last_ws_port=8765,
+                device_id=DEVICE_ID_A,
+            )
+        )
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app=None,
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+            device_bindings_store=store,
+            managed_app_root=app_dir,
+            clock=clock,
+            pairing_interface_provider=lambda: (iface,),
+            pairing_channel_factory=factory,
+        )
+        await runtime.start()
+        try:
+            # Start re-confirming remembered device A: confirm_target_device_id is A,
+            # internal active local_device_id stays None while REST status still exposes A.
+            status = await runtime.confirm_device(
+                device_id=DEVICE_ID_A,
+                device_ip="192.168.1.50",
+                host_name="TestMac",
+            )
+            assert runtime.device_pairing.confirming is True
+            assert runtime.device_pairing.confirm_target_device_id == DEVICE_ID_A
+            assert runtime.device_pairing.local_device_id is None
+            assert status["device"]["local_device_id"] == DEVICE_ID_A
+
+            # disconnect_local_device during confirm must be a no-op (not connected/reconnecting).
+            assert await runtime.disconnect_local_device(DEVICE_ID_A) is False
+            assert runtime.device_pairing.confirming is True
+
+            # Generic disconnect_device while confirming cancels the prompt WITHOUT deleting
+            # A's existing remembered binding.
+            assert await runtime.disconnect_device() is True
+            assert runtime.device_pairing.state is DevicePairingState.IDLE
+            assert store.get_device(DEVICE_ID_A) is not None
+            assert store.get_device(DEVICE_ID_B) is not None
+
+            # Confirm cancel path holds _device_control_lock and cleanly resets to IDLE.
+            await runtime.confirm_device(
+                device_id=DEVICE_ID_A,
+                device_ip="192.168.1.50",
+                host_name="TestMac",
+            )
+            cancelled = await runtime.cancel_confirm_device()
+            assert cancelled["device"]["state"] == "idle"
+            assert cancelled["device"]["confirming"] is False
+            assert store.get_device(DEVICE_ID_A) is not None
+
+            # Forgetting active local device A preserves device B in both devices and legacy mirror.
+            await runtime.connect_local_device(DEVICE_ID_A)
+            assert runtime.device_pairing.local_device_id == DEVICE_ID_A
+            assert runtime._forget_device_binding("test forget active A") is True
+            snap = store.load()
+            assert store.get_device(DEVICE_ID_A) is None
+            assert store.get_device(DEVICE_ID_B) is not None
+            assert snap.device is not None
+            assert snap.device.device_id == DEVICE_ID_B
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_udp_handle_datagram_dispatches_discover_response_sync_and_async() -> None:
+    """Verify real UDP DiscoverResponse dispatch (including inspect.isawaitable async callbacks)."""
+
+    async def scenario() -> None:
+        clock = FakeClock(500.0)
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+        seen: list[tuple[str, str, str | None]] = []
+
+        async def async_listener(
+            msg: DiscoverResponse,
+            peer_ip: str,
+            nic: PairingUdpInterface | None,
+        ) -> bool:
+            seen.append((msg.device_id, peer_ip, nic.local_ip if nic else None))
+            return True
+
+        session = DevicePairingSession(daemon_instance_id=INSTANCE_ID)
+        udp = PairingUdpService(
+            session=session,
+            clock=clock,
+            discovery_listener=async_listener,
+        )
+        raw = encode_udp_message(
+            DiscoverResponse(
+                scan_id=SCAN_ID,
+                device_id=DEVICE_ID_A,
+                firmware_mode="ai-chat",
+                availability="ready",
+                confirm_supported=True,
+            )
+        )
+        assert await udp.handle_datagram(raw, ("192.168.1.50", PAIRING_UDP_PORT), interface=iface) is True
+        assert seen == [(DEVICE_ID_A, "192.168.1.50", "192.168.1.10")]
+
+        sync_seen: list[str] = []
+        udp_sync = PairingUdpService(
+            session=session,
+            clock=clock,
+            discovery_listener=lambda msg, _ip, _nic: (sync_seen.append(msg.device_id) or True),
+        )
+        assert await udp_sync.handle_datagram(raw, ("192.168.1.50", PAIRING_UDP_PORT), interface=iface) is True
+        assert sync_seen == [DEVICE_ID_A]
+
+    asyncio.run(scenario())
+
+
+def test_discover_rest_returns_503_when_pairing_udp_not_running(tmp_path: Path) -> None:
+    app_dir = tmp_path / "apps"
+    app_dir.mkdir()
+    runtime = DaemonRuntime(
+        application_dir=app_dir,
+        current_app=None,
+        external_port=0,
+        control_port=0,
+        pairing_udp_port=0,
+        device_bindings_store=DeviceBindingsStore(tmp_path / "state"),
+        managed_app_root=app_dir,
+    )
+    # Intentionally do NOT call runtime.start(), so pairing_udp is not running.
+    from watcherobot.runtime.daemon.control.rest import DaemonControlAPI
+
+    api = DaemonControlAPI(controller=runtime)
+    client = TestClient(api.create_app())
+    resp = client.post("/daemon/devices/discover", json={"timeout_ms": 200})
+    assert resp.status_code == 503
+    assert resp.json()["error"] == "pairing_udp_unavailable"

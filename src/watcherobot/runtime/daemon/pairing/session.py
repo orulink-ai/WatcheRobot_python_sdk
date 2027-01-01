@@ -42,6 +42,7 @@ from watcherobot.runtime.daemon.pairing.x25519 import (
 
 DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 10.0
 DEFAULT_CONFIRM_TIMEOUT_SECONDS = 35.0
+CONFIRM_DEADLINE_GRACE_SECONDS = 5.0
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
 DEFAULT_RECONNECT_TIMEOUT_SECONDS = 30.0
 
@@ -111,6 +112,7 @@ class DevicePairingSession:
         self._confirm_pending = False
         self._confirm_private_key: bytes | None = None
         self._pending_confirm_binding: tuple[str, str] | None = None
+        self._confirm_target_device_id: str | None = None
         self._local_device_id: str | None = None
         self._active_local_binding_secret: str | None = None
         self._confirm_initial_deadline: float | None = None
@@ -146,6 +148,12 @@ class DevicePairingSession:
     @property
     def account_device_id(self) -> str | None:
         return self._account_device_id
+
+    @property
+    def confirm_target_device_id(self) -> str | None:
+        """Device currently awaiting on-device confirmation (distinct from active local session)."""
+
+        return self._confirm_target_device_id if self.confirming else None
 
     @property
     def local_device_id(self) -> str | None:
@@ -455,13 +463,16 @@ class DevicePairingSession:
         self._confirm_pending = False
         self._confirm_private_key = priv_bytes
         self._pending_confirm_binding = None
-        self._local_device_id = device_id
+        self._confirm_target_device_id = device_id
+        self._local_device_id = None
         self._active_local_binding_secret = None
         self._session_token = None
         self._expected_peer_ip = peer_ip
         self._state = DevicePairingState.DISCOVERING
         self._deadline = now + DEFAULT_CONFIRM_TIMEOUT_SECONDS
-        self._confirm_initial_deadline = now + DEFAULT_CONFIRM_TIMEOUT_SECONDS + 5.0
+        self._confirm_initial_deadline = (
+            now + DEFAULT_CONFIRM_TIMEOUT_SECONDS + CONFIRM_DEADLINE_GRACE_SECONDS
+        )
         self._last_error = None
         return request
 
@@ -489,7 +500,10 @@ class DevicePairingSession:
         ):
             raise PairingSessionError("pairing_credential_invalid")
         self._confirm_pending = True
-        remaining = min(response.expires_in_ms / 1000.0, DEFAULT_CONFIRM_TIMEOUT_SECONDS) + 5.0
+        remaining = (
+            min(response.expires_in_ms / 1000.0, DEFAULT_CONFIRM_TIMEOUT_SECONDS)
+            + CONFIRM_DEADLINE_GRACE_SECONDS
+        )
         candidate_deadline = now + remaining
         if self._confirm_initial_deadline is not None:
             candidate_deadline = min(candidate_deadline, self._confirm_initial_deadline)
@@ -543,6 +557,8 @@ class DevicePairingSession:
         self._confirming = False
         self._confirm_pending = False
         self._confirm_private_key = None
+        self._confirm_target_device_id = None
+        self._local_device_id = request.device_id
         self._session_token = session_token
         self._pending_confirm_binding = (request.device_id, binding_secret)
         self._active_local_binding_secret = binding_secret
@@ -775,6 +791,7 @@ class DevicePairingSession:
         self._confirm_pending = False
         self._confirm_private_key = None
         self._pending_confirm_binding = None
+        self._confirm_target_device_id = None
         self._local_device_id = None
         self._active_local_binding_secret = None
         self._confirm_initial_deadline = None

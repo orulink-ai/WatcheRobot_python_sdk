@@ -702,12 +702,29 @@ class DaemonRuntime:
         interval = clamped_timeout / rounds
         sent_any = False
         for index in range(rounds):
-            if await self.pairing_udp.send_discover(request, peer_ip=device_ip):
-                sent_any = True
-            await asyncio.sleep(interval)
-            if device_ip is not None and index == 0:
-                if any(item.get("ip") == device_ip for item in self.lan_discovery.list_devices(now=self._clock())):
+            try:
+                if await self.pairing_udp.send_discover(request, peer_ip=device_ip):
+                    sent_any = True
+            except RuntimeError as exc:
+                raise PairingSessionError("pairing_udp_unavailable", str(exc)) from exc
+            if device_ip is not None:
+                step_deadline = self._clock() + interval
+                found_target = False
+                while True:
+                    if any(
+                        item.get("ip") == device_ip
+                        for item in self.lan_discovery.list_devices(now=self._clock())
+                    ):
+                        found_target = True
+                        break
+                    remaining = step_deadline - self._clock()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(0.05, remaining))
+                if found_target:
                     break
+            else:
+                await asyncio.sleep(interval)
         discovered = self.lan_discovery.list_devices(now=self._clock())
         self.logs.record(
             f"LAN device discovery completed (scan_id={scan_id}, count={len(discovered)}, "
@@ -782,7 +799,7 @@ class DaemonRuntime:
         async with self._device_control_lock:
             if not self.device_pairing.confirming:
                 raise PairingSessionError("no_confirm_in_progress")
-        return await self.cancel_device_pairing()
+            return await self._cancel_device_pairing_control()
 
     async def connect_local_device(
         self,
@@ -856,7 +873,10 @@ class DaemonRuntime:
         async with self._device_control_lock:
             if (
                 self.device_pairing.account_device_id is not None
+                or self.device_pairing.confirming
                 or self.device_pairing.local_device_id is None
+                or self.device_pairing.state
+                not in {DevicePairingState.CONNECTED, DevicePairingState.RECONNECTING}
             ):
                 return False
             if device_id is not None and self.device_pairing.local_device_id != device_id:
@@ -876,7 +896,10 @@ class DaemonRuntime:
             if self._device_bindings is not None:
                 removed = self._device_bindings.remove_device(device_id)
             disconnected = False
-            if self.device_pairing.local_device_id == device_id:
+            if device_id in (
+                self.device_pairing.local_device_id,
+                self.device_pairing.confirm_target_device_id,
+            ):
                 self._availability_suppressed_until = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
                 self._next_reunite_scan_at = self._availability_suppressed_until
                 disconnected = await self._disconnect_device_session(reason="disconnect_requested")
@@ -925,7 +948,10 @@ class DaemonRuntime:
         device["confirming"] = self.device_pairing.confirming
         device["confirm_pending"] = self.device_pairing.confirm_pending
         device["account_device_id"] = self.device_pairing.account_device_id
-        device["local_device_id"] = self.device_pairing.local_device_id
+        device["local_device_id"] = (
+            self.device_pairing.local_device_id
+            or self.device_pairing.confirm_target_device_id
+        )
         device["firmware_mode"] = (
             self._device_firmware_mode if device["online"] else None
         )
@@ -1186,14 +1212,15 @@ class DaemonRuntime:
         self.logs.record("Device binding saved (fast reconnect armed)")
 
     def _forget_device_binding(self, reason: str) -> bool:
-        if self._device_bindings is None:
+        if self._device_bindings is None or self.device_pairing.confirming:
             return False
         local_device_id = self.device_pairing.local_device_id
         removed = False
         try:
             if local_device_id is not None:
                 removed = self._device_bindings.remove_device(local_device_id)
-            removed = self._device_bindings.clear_device() or removed
+            else:
+                removed = self._device_bindings.clear_device()
         except OSError as exc:
             self.logs.record(f"Device binding clear failed ({exc})")
             return False

@@ -657,8 +657,9 @@ class DaemonControlAPI:
                     timeout_seconds=timeout_seconds,
                 )
             except PairingSessionError as exc:
+                status_code = 503 if exc.code == "pairing_udp_unavailable" else 400
                 return JSONResponse(
-                    status_code=400,
+                    status_code=status_code,
                     content={"error": exc.code, "message": str(exc)},
                 )
 
