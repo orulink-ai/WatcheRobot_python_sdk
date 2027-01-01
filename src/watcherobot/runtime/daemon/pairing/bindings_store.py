@@ -1,17 +1,15 @@
-"""Durable daemon identity and the single remembered device binding.
+"""Durable daemon identity and local device bindings.
 
-The watcher-lan-pairing/1.1 fast reconnect design persists two things in the
-runtime state root:
+Persists ``<state root>/device-bindings.json`` atomically via ``.json.tmp`` +
+``replace()`` with 0600 permissions:
 
-- ``daemon_instance_id`` so a restarted Daemon is recognisable by devices that
-  already paired with its predecessor process, and
-- exactly one device entry holding the HMAC binding secret established during
-  manual pairing.
+- ``daemon_instance_id`` so restarted Daemons remain recognizable to devices,
+- ``device`` (legacy v1 single-slot binding kept for 1.1 compatibility), and
+- ``devices`` (v2 multi-device local bindings indexed by canonical ``WR-...``
+  ``device_id`` for LAN discovery / wheel-confirm switching).
 
-File layout follows the repository's ``RuntimeStateStore`` conventions: one
-``device-bindings.json`` written atomically via ``.json.tmp`` + ``replace()``
-with ``ensure_ascii=False``.  A missing or corrupt file yields a fresh
-identity with no remembered device; deleting the file forgets everything.
+Version 1 files load transparently; deleting or corrupting the file regenerates
+a fresh identity with empty bindings.
 """
 
 from __future__ import annotations
@@ -22,11 +20,12 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, replace
-from ipaddress import IPv4Address, AddressValueError
+from ipaddress import AddressValueError, IPv4Address
 from pathlib import Path
 
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_DEVICE_ID = re.compile(r"^WR(?:-[0-9A-F]{4}){4}$")
 _STORE_VERSION = 1
 _TARGET_MODES = frozenset({"desktop_link", "python_sdk"})
 
@@ -39,12 +38,14 @@ class DeviceBinding:
     last_ws_port: int
     paired_at_ms: int | None = None
     last_connected_at_ms: int | None = None
+    device_id: str | None = None
 
 
 @dataclass(frozen=True)
 class DeviceBindingsSnapshot:
     daemon_instance_id: str
     device: DeviceBinding | None
+    devices: tuple[DeviceBinding, ...] = ()
 
 
 class DeviceBindingsStore:
@@ -55,18 +56,14 @@ class DeviceBindingsStore:
         self.path = self.root / "device-bindings.json"
 
     def load(self) -> DeviceBindingsSnapshot:
-        """Return the persisted identity, creating it on first use.
-
-        Always leaves the file in a valid state afterwards: an absent or
-        unreadable store is regenerated with a fresh instance id and no
-        remembered device.
-        """
+        """Return the persisted identity, creating it on first use."""
 
         payload = self._read_payload()
         if payload is None:
             snapshot = DeviceBindingsSnapshot(
                 daemon_instance_id=secrets.token_hex(16),
                 device=None,
+                devices=(),
             )
             self.write(snapshot)
             return snapshot
@@ -77,18 +74,15 @@ class DeviceBindingsStore:
             raise ValueError("daemon_instance_id must be 32 lowercase hex characters")
         self.root.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".json.tmp")
-        serialized = (
-            json.dumps(
-                {
-                    "version": _STORE_VERSION,
-                    "daemon_instance_id": snapshot.daemon_instance_id,
-                    "device": _device_to_json(snapshot.device),
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-            + "\n"
-        )
+        devices_payload = [_device_to_json(item, require_device_id=True) for item in snapshot.devices]
+        payload: dict[str, object] = {
+            "version": _STORE_VERSION,
+            "daemon_instance_id": snapshot.daemon_instance_id,
+            "device": _device_to_json(snapshot.device),
+        }
+        if devices_payload:
+            payload["devices"] = devices_payload
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
@@ -107,13 +101,53 @@ class DeviceBindingsStore:
         temporary.replace(self.path)
 
     def clear_device(self, *, now_ms: int | None = None) -> bool:
-        """Forget the remembered device but keep this daemon's identity."""
+        """Forget the legacy single-slot device while keeping daemon identity."""
 
-        del now_ms  # informational only; kept for call-site symmetry
+        del now_ms
         snapshot = self.load()
         if snapshot.device is None:
             return False
         self.write(replace(snapshot, device=None))
+        return True
+
+    def list_devices(self) -> tuple[DeviceBinding, ...]:
+        return self.load().devices
+
+    def get_device(self, device_id: str) -> DeviceBinding | None:
+        if _DEVICE_ID.fullmatch(device_id) is None:
+            return None
+        for entry in self.load().devices:
+            if entry.device_id == device_id:
+                return entry
+        return None
+
+    def upsert_device(self, binding: DeviceBinding) -> DeviceBindingsSnapshot:
+        """Insert or replace one local device binding indexed by ``device_id``."""
+
+        if binding.device_id is None or _DEVICE_ID.fullmatch(binding.device_id) is None:
+            raise ValueError("device_id must be a valid WR device identifier")
+        snapshot = self.load()
+        remaining = [item for item in snapshot.devices if item.device_id != binding.device_id]
+        updated = replace(
+            snapshot,
+            device=binding,
+            devices=tuple([binding, *remaining]),
+        )
+        self.write(updated)
+        return updated
+
+    def remove_device(self, device_id: str) -> bool:
+        """Remove one remembered local device without disturbing others."""
+
+        if _DEVICE_ID.fullmatch(device_id) is None:
+            return False
+        snapshot = self.load()
+        remaining = tuple(item for item in snapshot.devices if item.device_id != device_id)
+        legacy_removed = snapshot.device is not None and snapshot.device.device_id == device_id
+        if len(remaining) == len(snapshot.devices) and not legacy_removed:
+            return False
+        next_legacy = remaining[0] if legacy_removed and remaining else (None if legacy_removed else snapshot.device)
+        self.write(replace(snapshot, device=next_legacy, devices=remaining))
         return True
 
     def _read_payload(self) -> DeviceBindingsSnapshot | None:
@@ -126,20 +160,38 @@ class DeviceBindingsStore:
         instance_id = raw.get("daemon_instance_id")
         if not isinstance(instance_id, str) or _HEX32.fullmatch(instance_id) is None:
             return None
+        raw_devices = raw.get("devices")
+        devices: list[DeviceBinding] = []
+        seen: set[str] = set()
+        if isinstance(raw_devices, list):
+            for entry in raw_devices:
+                parsed = _device_from_json(entry, require_device_id=True)
+                if parsed is not None and parsed.device_id is not None and parsed.device_id not in seen:
+                    seen.add(parsed.device_id)
+                    devices.append(parsed)
         return DeviceBindingsSnapshot(
             daemon_instance_id=instance_id,
             device=_device_from_json(raw.get("device")),
+            devices=tuple(devices),
         )
 
 
-def _device_to_json(device: DeviceBinding | None) -> dict[str, object] | None:
+def _device_to_json(
+    device: DeviceBinding | None,
+    *,
+    require_device_id: bool = False,
+) -> dict[str, object] | None:
     if device is None:
         return None
     if _HEX64.fullmatch(device.binding_secret) is None:
         raise ValueError("binding_secret must be 64 lowercase hex characters")
     if not _binding_metadata_valid(device.target_mode, device.last_peer_ip, device.last_ws_port):
         raise ValueError("device binding metadata is invalid")
-    return {
+    if require_device_id and (device.device_id is None or _DEVICE_ID.fullmatch(device.device_id) is None):
+        raise ValueError("device_id must be a valid WR device identifier")
+    if device.device_id is not None and _DEVICE_ID.fullmatch(device.device_id) is None:
+        raise ValueError("device_id must be a valid WR device identifier")
+    result: dict[str, object] = {
         "binding_secret": device.binding_secret,
         "target_mode": device.target_mode,
         "last_peer_ip": device.last_peer_ip,
@@ -147,9 +199,16 @@ def _device_to_json(device: DeviceBinding | None) -> dict[str, object] | None:
         "paired_at_ms": device.paired_at_ms,
         "last_connected_at_ms": device.last_connected_at_ms,
     }
+    if device.device_id is not None:
+        result["device_id"] = device.device_id
+    return result
 
 
-def _device_from_json(value: object) -> DeviceBinding | None:
+def _device_from_json(
+    value: object,
+    *,
+    require_device_id: bool = False,
+) -> DeviceBinding | None:
     if not isinstance(value, dict):
         return None
     try:
@@ -158,6 +217,12 @@ def _device_from_json(value: object) -> DeviceBinding | None:
         peer_ip = value["last_peer_ip"]
         ws_port = value["last_ws_port"]
     except KeyError:
+        return None
+    device_id = value.get("device_id")
+    if device_id is not None:
+        if not isinstance(device_id, str) or _DEVICE_ID.fullmatch(device_id) is None:
+            return None
+    elif require_device_id:
         return None
     if (
         not isinstance(secret, str)
@@ -175,6 +240,7 @@ def _device_from_json(value: object) -> DeviceBinding | None:
         last_ws_port=ws_port,
         paired_at_ms=_optional_int(value.get("paired_at_ms")),
         last_connected_at_ms=_optional_int(value.get("last_connected_at_ms")),
+        device_id=device_id,
     )
 
 

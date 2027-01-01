@@ -58,6 +58,41 @@ class PairDeviceRequest(BaseModel):
     device_ip: IPv4Address | None = None
 
 
+class DiscoverDevicesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_ip: IPv4Address | None = None
+    timeout_ms: int | None = Field(default=None, ge=100, le=5000)
+
+
+class ConfirmDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    device_ip: IPv4Address
+    host_name: str | None = None
+    target_mode: str = "desktop_link"
+
+
+class LocalDeviceConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    device_ip: IPv4Address | None = None
+
+
+class LocalDeviceDisconnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str | None = None
+
+
+class LocalDeviceForgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+
+
 class ApplicationLauncherRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -204,6 +239,41 @@ class ApplicationController(Protocol):
 
     async def disconnect_account_device(self, device_id: str, link_key: str | None = None) -> bool:
         """Release a session only if it belongs to the given account device."""
+
+    async def discover_devices(
+        self,
+        *,
+        device_ip: str | None = None,
+        timeout_seconds: float = 1.8,
+    ) -> dict[str, Any]:
+        """Discover nearby LAN Watcher devices without occupying the session slot."""
+
+    async def confirm_device(
+        self,
+        *,
+        device_id: str,
+        device_ip: str,
+        host_name: str | None = None,
+        target_mode: str = "desktop_link",
+    ) -> dict[str, Any]:
+        """Initiate ECDH wheel-confirm pairing with one discovered device."""
+
+    async def cancel_confirm_device(self) -> dict[str, Any]:
+        """Cancel a pending confirmation request and dismiss the robot popup."""
+
+    async def connect_local_device(
+        self,
+        device_id: str,
+        *,
+        device_ip: str | None = None,
+    ) -> dict[str, Any]:
+        """Reconnect a remembered local device without re-confirmation."""
+
+    async def disconnect_local_device(self, device_id: str | None = None) -> bool:
+        """Disconnect the active local session while retaining remembered credentials."""
+
+    async def forget_local_device(self, device_id: str) -> bool:
+        """Forget a remembered local device and disconnect it if active."""
 
     def select_application(
         self,
@@ -566,6 +636,100 @@ class DaemonControlAPI:
         @app.get("/daemon/devices")
         async def get_devices() -> dict[str, Any]:
             return self._controller.device_status()
+
+        @app.post("/daemon/devices/discover")
+        async def discover_devices(
+            request: DiscoverDevicesRequest | None = None,
+        ) -> Any:
+            try:
+                device_ip = (
+                    str(request.device_ip)
+                    if request is not None and request.device_ip is not None
+                    else None
+                )
+                timeout_seconds = (
+                    request.timeout_ms / 1000.0
+                    if request is not None and request.timeout_ms is not None
+                    else 1.8
+                )
+                return await self._controller.discover_devices(
+                    device_ip=device_ip,
+                    timeout_seconds=timeout_seconds,
+                )
+            except PairingSessionError as exc:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": exc.code, "message": str(exc)},
+                )
+
+        @app.post("/daemon/devices/confirm", status_code=202)
+        async def confirm_device(request: ConfirmDeviceRequest) -> Any:
+            try:
+                return await self._controller.confirm_device(
+                    device_id=request.device_id,
+                    device_ip=str(request.device_ip),
+                    host_name=request.host_name,
+                    target_mode=request.target_mode,
+                )
+            except PairingSessionError as exc:
+                status_code = 409 if exc.code == "device_slot_occupied" else 400
+                return JSONResponse(
+                    status_code=status_code,
+                    content={"error": exc.code, "message": str(exc)},
+                )
+
+        @app.post("/daemon/devices/confirm/cancel")
+        async def cancel_confirm_device() -> Any:
+            try:
+                return await self._controller.cancel_confirm_device()
+            except PairingSessionError as exc:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": exc.code, "message": str(exc)},
+                )
+
+        @app.post("/daemon/devices/local-connect", status_code=202)
+        async def connect_local_device(request: LocalDeviceConnectRequest) -> Any:
+            try:
+                return await self._controller.connect_local_device(
+                    request.device_id,
+                    device_ip=(
+                        str(request.device_ip)
+                        if request.device_ip is not None
+                        else None
+                    ),
+                )
+            except PairingSessionError as exc:
+                status_code = (
+                    404
+                    if exc.code == "local_device_not_found"
+                    else 409
+                    if exc.code == "device_slot_occupied"
+                    else 400
+                )
+                return JSONResponse(
+                    status_code=status_code,
+                    content={"error": exc.code, "message": str(exc)},
+                )
+
+        @app.post("/daemon/devices/local-disconnect")
+        async def disconnect_local_device(
+            request: LocalDeviceDisconnectRequest | None = None,
+        ) -> Any:
+            device_id = request.device_id if request is not None else None
+            disconnected = await self._controller.disconnect_local_device(device_id)
+            return {"disconnected": disconnected, **self._controller.device_status()}
+
+        @app.post("/daemon/devices/local-forget")
+        async def forget_local_device(request: LocalDeviceForgetRequest) -> Any:
+            try:
+                forgotten = await self._controller.forget_local_device(request.device_id)
+            except PairingSessionError as exc:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": exc.code, "message": str(exc)},
+                )
+            return {"forgotten": forgotten, **self._controller.device_status()}
 
         @app.post("/daemon/devices/pair", status_code=202)
         async def pair_device(

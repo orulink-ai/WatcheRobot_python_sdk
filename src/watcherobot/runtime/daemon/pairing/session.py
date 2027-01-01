@@ -20,13 +20,28 @@ from watcherobot.runtime.daemon.pairing.protocol import (
     PairAccept,
     PairBusy,
     PairCancel,
+    PairConfirmAccept,
+    PairConfirmCancel,
+    PairConfirmPending,
+    PairConfirmReject,
+    PairConfirmRequest,
     PairRequest,
     account_reunite_mac,
+    derive_confirm_secrets,
+    derive_desktop_mcp_key,
     reunite_response_mac,
+    sanitize_host_name,
+)
+from watcherobot.runtime.daemon.pairing.x25519 import (
+    X25519Error,
+    generate_keypair,
+    public_key_from_private,
+    x25519,
 )
 
 
 DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 10.0
+DEFAULT_CONFIRM_TIMEOUT_SECONDS = 35.0
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
 DEFAULT_RECONNECT_TIMEOUT_SECONDS = 30.0
 
@@ -79,7 +94,7 @@ class DevicePairingSession:
         self._reconnect_timeout_seconds = reconnect_timeout_seconds
 
         self._state = DevicePairingState.IDLE
-        self._request: PairRequest | LinkReuniteRequest | None = None
+        self._request: PairRequest | LinkReuniteRequest | PairConfirmRequest | None = None
         self._session_token: str | None = None
         self._expected_peer_ip: str | None = None
         self._deadline: float | None = None
@@ -91,6 +106,14 @@ class DevicePairingSession:
         self._account_device_id: str | None = None
         self._account_key_digest: bytes | None = None
         self._account_mcp_key: str | None = None
+        # watcher-lan-pairing/1.2 on-device confirmation & multi-device local binding.
+        self._confirming = False
+        self._confirm_pending = False
+        self._confirm_private_key: bytes | None = None
+        self._pending_confirm_binding: tuple[str, str] | None = None
+        self._local_device_id: str | None = None
+        self._active_local_binding_secret: str | None = None
+        self._confirm_initial_deadline: float | None = None
 
     @property
     def state(self) -> DevicePairingState:
@@ -103,12 +126,41 @@ class DevicePairingSession:
         return self._reuniting and self._state is DevicePairingState.DISCOVERING
 
     @property
-    def current_request(self) -> PairRequest | LinkReuniteRequest | None:
+    def confirming(self) -> bool:
+        """True while waiting for on-device wheel confirmation."""
+
+        return self._confirming and self._state is DevicePairingState.DISCOVERING
+
+    @property
+    def confirm_pending(self) -> bool:
+        """True once the robot acknowledged displaying the confirmation modal."""
+
+        return self.confirming and self._confirm_pending
+
+    @property
+    def current_request(
+        self,
+    ) -> PairRequest | LinkReuniteRequest | PairConfirmRequest | None:
         return self._request
 
     @property
     def account_device_id(self) -> str | None:
         return self._account_device_id
+
+    @property
+    def local_device_id(self) -> str | None:
+        return self._local_device_id
+
+    def local_desktop_mcp_key(self) -> str | None:
+        """Return the LAN Desktop MCP key for an authenticated local device."""
+
+        if (
+            self._state is DevicePairingState.CONNECTED
+            and self._account_device_id is None
+            and self._active_local_binding_secret is not None
+        ):
+            return derive_desktop_mcp_key(self._active_local_binding_secret)
+        return None
 
     @property
     def account_retry_scope(self) -> tuple[str, bytes] | None:
@@ -302,6 +354,7 @@ class DevicePairingSession:
         binding_secret: str,
         now: float,
         device_id: str | None = None,
+        local_device_id: str | None = None,
     ) -> LinkReuniteRequest:
         """Occupy the idle slot with an automatic reunite broadcast scan."""
 
@@ -311,11 +364,15 @@ class DevicePairingSession:
             raise PairingSessionError("unsupported_target_mode")
         if type(websocket_port) is not int or not 1 <= websocket_port <= 65535:
             raise PairingSessionError("invalid_websocket_port")
+        if device_id is not None and local_device_id is not None:
+            raise PairingSessionError("invalid_account_device")
         if device_id is not None and (
             ACCOUNT_DEVICE_ID_PATTERN.fullmatch(device_id) is None
             or target_mode != LAN_PAIRING_TARGET_MODE_DESKTOP_LINK
         ):
             raise PairingSessionError("invalid_account_device")
+        if local_device_id is not None and ACCOUNT_DEVICE_ID_PATTERN.fullmatch(local_device_id) is None:
+            raise PairingSessionError("invalid_device_id")
         if (
             _LOWER_HEX_32.fullmatch(request_id or "") is None
             or _LOWER_HEX_32.fullmatch(nonce or "") is None
@@ -334,6 +391,8 @@ class DevicePairingSession:
         self._account_key_digest = (
             hashlib.sha256(bytes.fromhex(binding_secret)).digest() if device_id is not None else None
         )
+        self._local_device_id = local_device_id
+        self._active_local_binding_secret = binding_secret if device_id is None else None
         self._request = request
         self._reuniting = True
         self._reunite_secret = binding_secret
@@ -343,6 +402,201 @@ class DevicePairingSession:
         self._deadline = now + self._discovery_timeout_seconds
         self._last_error = None
         return request
+
+    def start_confirm_pairing(
+        self,
+        *,
+        device_id: str,
+        peer_ip: str,
+        target_mode: str,
+        websocket_port: int,
+        host_name: str,
+        now: float,
+        private_key: bytes | None = None,
+    ) -> PairConfirmRequest:
+        """Initiate directed ECDH on-device wheel confirmation for one device."""
+
+        if self._state is not DevicePairingState.IDLE:
+            raise PairingSessionError("device_slot_occupied")
+        if ACCOUNT_DEVICE_ID_PATTERN.fullmatch(device_id or "") is None:
+            raise PairingSessionError("invalid_device_id")
+        if not peer_ip:
+            raise PairingSessionError("invalid_device_ip")
+        if target_mode not in LAN_PAIRING_TARGET_MODES:
+            raise PairingSessionError("unsupported_target_mode")
+        if type(websocket_port) is not int or not 1 <= websocket_port <= 65535:
+            raise PairingSessionError("invalid_websocket_port")
+        request_id = self._request_id_factory()
+        if _LOWER_HEX_32.fullmatch(request_id) is None:
+            raise PairingSessionError(
+                "internal_error",
+                "request id factory returned an invalid value",
+            )
+        try:
+            if private_key is None:
+                priv_bytes, pub_bytes = generate_keypair()
+            else:
+                priv_bytes = private_key
+                pub_bytes = public_key_from_private(priv_bytes)
+        except X25519Error as exc:
+            raise PairingSessionError("internal_error", str(exc)) from exc
+
+        request = PairConfirmRequest(
+            request_id=request_id,
+            daemon_instance_id=self.daemon_instance_id,
+            device_id=device_id,
+            target_mode=target_mode,
+            websocket_port=websocket_port,
+            host_name=sanitize_host_name(host_name),
+            client_public_key=pub_bytes.hex(),
+        )
+        self._request = request
+        self._confirming = True
+        self._confirm_pending = False
+        self._confirm_private_key = priv_bytes
+        self._pending_confirm_binding = None
+        self._local_device_id = device_id
+        self._active_local_binding_secret = None
+        self._session_token = None
+        self._expected_peer_ip = peer_ip
+        self._state = DevicePairingState.DISCOVERING
+        self._deadline = now + DEFAULT_CONFIRM_TIMEOUT_SECONDS
+        self._confirm_initial_deadline = now + DEFAULT_CONFIRM_TIMEOUT_SECONDS + 5.0
+        self._last_error = None
+        return request
+
+    def mark_confirm_pending(
+        self,
+        response: PairConfirmPending,
+        *,
+        peer_ip: str,
+        now: float,
+    ) -> None:
+        request = self._request
+        if (
+            self._state is not DevicePairingState.DISCOVERING
+            or not self._confirming
+            or not isinstance(request, PairConfirmRequest)
+        ):
+            raise PairingSessionError("invalid_state_transition")
+        if (
+            not self._matches_response(
+                request_id=response.request_id,
+                daemon_instance_id=response.daemon_instance_id,
+            )
+            or response.device_id != request.device_id
+            or peer_ip != self._expected_peer_ip
+        ):
+            raise PairingSessionError("pairing_credential_invalid")
+        self._confirm_pending = True
+        remaining = min(response.expires_in_ms / 1000.0, DEFAULT_CONFIRM_TIMEOUT_SECONDS) + 5.0
+        candidate_deadline = now + remaining
+        if self._confirm_initial_deadline is not None:
+            candidate_deadline = min(candidate_deadline, self._confirm_initial_deadline)
+        self._deadline = candidate_deadline
+
+    def accept_confirm(
+        self,
+        response: PairConfirmAccept,
+        *,
+        peer_ip: str,
+        now: float,
+    ) -> None:
+        request = self._request
+        if (
+            self._state is not DevicePairingState.DISCOVERING
+            or not self._confirming
+            or not isinstance(request, PairConfirmRequest)
+            or self._confirm_private_key is None
+        ):
+            raise PairingSessionError("invalid_state_transition")
+        if (
+            not self._matches_response(
+                request_id=response.request_id,
+                daemon_instance_id=response.daemon_instance_id,
+            )
+            or response.device_id != request.device_id
+            or response.target_mode != request.target_mode
+            or peer_ip != self._expected_peer_ip
+        ):
+            raise PairingSessionError("pairing_credential_invalid")
+        try:
+            shared = x25519(
+                self._confirm_private_key,
+                bytes.fromhex(response.device_public_key),
+            )
+        except (ValueError, X25519Error) as exc:
+            raise PairingSessionError("pairing_credential_invalid") from exc
+        session_token, binding_secret, expected_mac = derive_confirm_secrets(
+            shared_secret=shared,
+            request_id=request.request_id,
+            daemon_instance_id=self.daemon_instance_id,
+            device_id=request.device_id,
+            target_mode=request.target_mode,
+            websocket_port=request.websocket_port,
+            client_public_key=request.client_public_key,
+            device_public_key=response.device_public_key,
+        )
+        if not hmac.compare_digest(expected_mac, response.confirm_mac):
+            raise PairingSessionError("pairing_credential_invalid")
+
+        self._confirming = False
+        self._confirm_pending = False
+        self._confirm_private_key = None
+        self._session_token = session_token
+        self._pending_confirm_binding = (request.device_id, binding_secret)
+        self._active_local_binding_secret = binding_secret
+        self._state = DevicePairingState.CONNECTING
+        self._deadline = now + self._connect_timeout_seconds
+
+    def reject_confirm(
+        self,
+        response: PairConfirmReject,
+        *,
+        peer_ip: str,
+    ) -> None:
+        request = self._request
+        if (
+            self._state is not DevicePairingState.DISCOVERING
+            or not self._confirming
+            or not isinstance(request, PairConfirmRequest)
+        ):
+            raise PairingSessionError("invalid_state_transition")
+        if (
+            not self._matches_response(
+                request_id=response.request_id,
+                daemon_instance_id=response.daemon_instance_id,
+            )
+            or response.device_id != request.device_id
+            or peer_ip != self._expected_peer_ip
+        ):
+            raise PairingSessionError("pairing_credential_invalid")
+        self._reset(last_error=response.reason)
+
+    def take_confirm_binding(self) -> tuple[str, str] | None:
+        """Consume ``(device_id, binding_secret)`` once after confirmed CONNECTED."""
+
+        binding = self._pending_confirm_binding
+        if self._state is not DevicePairingState.CONNECTED or binding is None:
+            return None
+        self._pending_confirm_binding = None
+        return binding
+
+    def pending_confirm_cancel_message(self) -> PairConfirmCancel | None:
+        """Build a directed cancel datagram if dismissing an open robot popup."""
+
+        request = self._request
+        if (
+            self._state is DevicePairingState.DISCOVERING
+            and self._confirming
+            and isinstance(request, PairConfirmRequest)
+        ):
+            return PairConfirmCancel(
+                request_id=request.request_id,
+                daemon_instance_id=self.daemon_instance_id,
+                device_id=request.device_id,
+            )
+        return None
 
     def accept_reunite(
         self,
@@ -443,12 +697,14 @@ class DevicePairingSession:
     def pending_cancel_message(self) -> PairCancel | None:
         """Build the authenticated UDP cancellation before clearing memory."""
 
-        # Account cancellation invalidates the handshake locally. Its WebSocket
-        # credential must never be carried in a legacy UDP cancellation.
+        # Account and v1.2 ECDH confirm cancellations invalidate the handshake
+        # locally; their derived WebSocket credentials must never be carried in
+        # a legacy plaintext UDP PairCancel frame.
         if (
             self._state is not DevicePairingState.CONNECTING
             or self._account_device_id is not None
             or self._request is None
+            or isinstance(self._request, PairConfirmRequest)
             or self._session_token is None
         ):
             return None
@@ -476,7 +732,9 @@ class DevicePairingSession:
         if self._deadline is None or now < self._deadline:
             return False
 
-        if self._state is DevicePairingState.DISCOVERING and self._reuniting:
+        if self._state is DevicePairingState.DISCOVERING and self._confirming:
+            error = "confirm_timeout"
+        elif self._state is DevicePairingState.DISCOVERING and self._reuniting:
             error = "reunite_unavailable"
         elif self._state is DevicePairingState.DISCOVERING:
             error = "pairing_not_found"
@@ -513,4 +771,11 @@ class DevicePairingSession:
         self._pending_manual_token = None
         self._account_device_id = None
         self._account_key_digest = None
+        self._confirming = False
+        self._confirm_pending = False
+        self._confirm_private_key = None
+        self._pending_confirm_binding = None
+        self._local_device_id = None
+        self._active_local_binding_secret = None
+        self._confirm_initial_deadline = None
         self.revoke_account_desktop_mcp_key()

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import secrets
+import socket
 import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -52,22 +52,33 @@ from watcherobot.runtime.daemon.pairing.bindings_store import (
     DeviceBinding,
     DeviceBindingsStore,
 )
+from watcherobot.runtime.daemon.pairing.discovery import LanDiscoveryCatalog
 from watcherobot.runtime.daemon.pairing.protocol import (
     ACCOUNT_DEVICE_ID_PATTERN,
     LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+    DiscoverRequest,
+    DiscoverResponse,
     LinkReuniteAvailable,
     DeviceSessionEnd,
     HardwareHello,
     build_device_state_event,
     derive_binding_secret,
+    derive_desktop_mcp_key,
     is_account_link_key,
+    sanitize_host_name,
 )
 from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingSession,
     DevicePairingState,
     PairingSessionError,
 )
-from watcherobot.runtime.daemon.pairing.udp import PairingUdpService, is_account_peer_ip
+from watcherobot.runtime.daemon.pairing.udp import (
+    ChannelFactory,
+    InterfaceProvider,
+    PairingUdpInterface,
+    PairingUdpService,
+    is_account_peer_ip,
+)
 from watcherobot.runtime.daemon.port_diagnostics import (
     DEFAULT_EXTERNAL_PORT,
     DEFAULT_EXTERNAL_PORT_FALLBACK_CANDIDATES,
@@ -116,6 +127,8 @@ class DaemonRuntime:
         instance_group: RuntimeInstanceGroup = "default",
         instance_id: str | None = None,
         clock: Callable[[], float] = time.monotonic,
+        pairing_interface_provider: InterfaceProvider | None = None,
+        pairing_channel_factory: ChannelFactory | None = None,
     ) -> None:
         connection_registry = ExternalConnectionRegistry()
         self.logs = DaemonLogService(
@@ -170,6 +183,7 @@ class DaemonRuntime:
         self._clock = clock
         self._next_reunite_scan_at = 0.0
         self._availability_suppressed_until = 0.0
+        self._local_auto_reunite_paused = False
         self._instance_group = instance_group
         if instance_id is None and instance_group != "default":
             raise ValueError("isolated DaemonRuntime requires an explicit instance_id")
@@ -203,6 +217,12 @@ class DaemonRuntime:
             external_disconnect_listener=(self.face_tracking_preview.connection_lost),
             event_logger=self.logs.record,
         )
+        self.lan_discovery = LanDiscoveryCatalog()
+        udp_kwargs: dict[str, object] = {}
+        if pairing_interface_provider is not None:
+            udp_kwargs["interface_provider"] = pairing_interface_provider
+        if pairing_channel_factory is not None:
+            udp_kwargs["channel_factory"] = pairing_channel_factory
         self.pairing_udp = PairingUdpService(
             session=self.device_pairing,
             port=pairing_udp_port,
@@ -211,6 +231,8 @@ class DaemonRuntime:
             event_logger=self.logs.record,
             idle_listener=self._maybe_start_reunite_scan,
             availability_listener=self._device_available,
+            discovery_listener=self._device_discovered,
+            **udp_kwargs,  # type: ignore[arg-type]
         )
         self.preview_udp = FaceTrackingUdpPreviewService(
             session=self.device_pairing,
@@ -661,23 +683,246 @@ class DaemonRuntime:
             "last_exit_code": self.application.last_exit_code,
         }
 
+    async def discover_devices(
+        self,
+        *,
+        device_ip: str | None = None,
+        timeout_seconds: float = 1.8,
+    ) -> dict[str, object]:
+        """Scan the LAN (or one target IPv4) for Watcher devices without occupying the slot."""
+
+        clamped_timeout = max(0.05, min(float(timeout_seconds), 5.0))
+        scan_id = secrets.token_hex(16)
+        self.lan_discovery.begin_scan(scan_id, now=self._clock())
+        request = DiscoverRequest(
+            scan_id=scan_id,
+            daemon_instance_id=self.device_pairing.daemon_instance_id,
+        )
+        rounds = 3 if clamped_timeout >= 0.8 else 1
+        interval = clamped_timeout / rounds
+        sent_any = False
+        for index in range(rounds):
+            if await self.pairing_udp.send_discover(request, peer_ip=device_ip):
+                sent_any = True
+            await asyncio.sleep(interval)
+            if device_ip is not None and index == 0:
+                if any(item.get("ip") == device_ip for item in self.lan_discovery.list_devices(now=self._clock())):
+                    break
+        discovered = self.lan_discovery.list_devices(now=self._clock())
+        self.logs.record(
+            f"LAN device discovery completed (scan_id={scan_id}, count={len(discovered)}, "
+            f"target_ip={device_ip or 'broadcast'}, sent={sent_any})"
+        )
+        return {
+            "scan_id": scan_id,
+            "discovered": discovered,
+            "local_devices": self._public_local_devices(),
+            "lan": self.pairing_udp.lan_diagnostics(),
+        }
+
+    async def confirm_device(
+        self,
+        *,
+        device_id: str,
+        device_ip: str,
+        host_name: str | None = None,
+        target_mode: str = LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+    ) -> dict[str, object]:
+        async with self._device_control_lock:
+            return await self._confirm_device_control(
+                device_id=device_id,
+                device_ip=device_ip,
+                host_name=host_name,
+                target_mode=target_mode,
+            )
+
+    async def _confirm_device_control(
+        self,
+        *,
+        device_id: str,
+        device_ip: str,
+        host_name: str | None,
+        target_mode: str,
+    ) -> dict[str, object]:
+        if (
+            self.device_pairing.reuniting
+            and self.device_pairing.state is DevicePairingState.DISCOVERING
+        ):
+            await self.pairing_udp.cancel_pairing(notify=False)
+        elif self.device_pairing.state is not DevicePairingState.IDLE:
+            if self.application.registry.active_run is not None:
+                raise PairingSessionError("device_slot_occupied")
+            await self._disconnect_device_session(reason="session_disconnected")
+
+        display_host = sanitize_host_name(host_name or socket.gethostname())
+        self._local_auto_reunite_paused = False
+        request = self.device_pairing.start_confirm_pairing(
+            device_id=device_id,
+            peer_ip=device_ip,
+            target_mode=target_mode,
+            websocket_port=self.external_server.bound_port,
+            host_name=display_host,
+            now=self._clock(),
+        )
+        try:
+            self.pairing_udp.activate(peer_ip=device_ip)
+        except Exception:
+            self.device_pairing.release()
+            raise
+        self._availability_suppressed_until = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
+        self._next_reunite_scan_at = self._availability_suppressed_until
+        self.logs.record(
+            f"Device confirmation pairing started (device_id={device_id}, "
+            f"peer_ip={device_ip}, request_id={request.request_id})"
+        )
+        await self._publish_device_state(self.device_pairing.snapshot())
+        return self.device_status()
+
+    async def cancel_confirm_device(self) -> dict[str, object]:
+        return await self.cancel_device_pairing()
+
+    async def connect_local_device(
+        self,
+        device_id: str,
+        *,
+        device_ip: str | None = None,
+    ) -> dict[str, object]:
+        async with self._device_control_lock:
+            return await self._connect_local_device_control(device_id, device_ip=device_ip)
+
+    async def _connect_local_device_control(
+        self,
+        device_id: str,
+        *,
+        device_ip: str | None,
+    ) -> dict[str, object]:
+        if ACCOUNT_DEVICE_ID_PATTERN.fullmatch(device_id or "") is None:
+            raise PairingSessionError("invalid_device_id")
+        if self._device_bindings is None:
+            raise PairingSessionError("local_device_not_found")
+        binding = self._device_bindings.get_device(device_id)
+        if binding is None:
+            raise PairingSessionError("local_device_not_found")
+        if (
+            self.device_pairing.state is DevicePairingState.CONNECTED
+            and self.device_pairing.local_device_id == device_id
+        ):
+            return self.device_status()
+        if (
+            self.device_pairing.reuniting
+            and self.device_pairing.state is DevicePairingState.DISCOVERING
+        ):
+            await self.pairing_udp.cancel_pairing(notify=False)
+        elif self.device_pairing.state is not DevicePairingState.IDLE:
+            if self.application.registry.active_run is not None:
+                raise PairingSessionError("device_slot_occupied")
+            await self._disconnect_device_session(reason="session_disconnected")
+
+        discovered = self.lan_discovery.get(device_id, now=self._clock())
+        probe_ip = device_ip or (discovered.ip if discovered is not None else binding.last_peer_ip)
+        self._local_auto_reunite_paused = False
+        request = self.device_pairing.start_reunite_scan(
+            request_id=secrets.token_hex(16),
+            nonce=secrets.token_hex(16),
+            target_mode=binding.target_mode,
+            websocket_port=self.external_server.bound_port,
+            binding_secret=binding.binding_secret,
+            now=self._clock(),
+            local_device_id=device_id,
+        )
+        try:
+            self.pairing_udp.activate(peer_ip=probe_ip)
+        except Exception:
+            try:
+                self.pairing_udp.activate()
+            except Exception:
+                self.device_pairing.release()
+                raise
+        self._availability_suppressed_until = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
+        self._next_reunite_scan_at = self._availability_suppressed_until
+        self.logs.record(
+            f"Local remembered device connect started (device_id={device_id}, "
+            f"probe_ip={probe_ip}, request_id={request.request_id})"
+        )
+        await self._publish_device_state(self.device_pairing.snapshot())
+        return self.device_status()
+
+    async def disconnect_local_device(self, device_id: str | None = None) -> bool:
+        """Disconnect active local session while preserving remembered credentials."""
+
+        async with self._device_control_lock:
+            if (
+                self.device_pairing.account_device_id is not None
+                or self.device_pairing.local_device_id is None
+            ):
+                return False
+            if device_id is not None and self.device_pairing.local_device_id != device_id:
+                return False
+            self._local_auto_reunite_paused = True
+            self._availability_suppressed_until = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
+            self._next_reunite_scan_at = self._availability_suppressed_until
+            return await self._disconnect_device_session(reason="session_disconnected")
+
+    async def forget_local_device(self, device_id: str) -> bool:
+        """Remove a local device binding and disconnect it if currently active."""
+
+        async with self._device_control_lock:
+            if ACCOUNT_DEVICE_ID_PATTERN.fullmatch(device_id or "") is None:
+                raise PairingSessionError("invalid_device_id")
+            removed = False
+            if self._device_bindings is not None:
+                removed = self._device_bindings.remove_device(device_id)
+            disconnected = False
+            if self.device_pairing.local_device_id == device_id:
+                self._availability_suppressed_until = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
+                self._next_reunite_scan_at = self._availability_suppressed_until
+                disconnected = await self._disconnect_device_session(reason="disconnect_requested")
+            if removed:
+                self.logs.record(f"Local device forgotten (device_id={device_id})")
+            return removed or disconnected
+
     def desktop_mcp_bridge_key(self) -> str | None:
         if self.device_pairing.account_device_id is not None:
             return self.device_pairing.account_desktop_mcp_key()
-        if self._device_bindings is None:
+        if self.device_pairing.local_device_id is not None:
+            return self.device_pairing.local_desktop_mcp_key()
+        if self._local_auto_reunite_paused or self._device_bindings is None:
             return None
         binding = self._device_bindings.load().device
-        if binding is None or binding.target_mode != "desktop_link":
+        if (
+            binding is None
+            or binding.device_id is not None
+            or binding.target_mode != "desktop_link"
+        ):
             return None
-        return hmac.digest(
-            bytes.fromhex(binding.binding_secret), b"watcher-desktop-mcp-key-v1", "sha256"
-        ).hex()
+        return derive_desktop_mcp_key(binding.binding_secret)
+
+    def _public_local_devices(self) -> list[dict[str, object]]:
+        if self._device_bindings is None:
+            return []
+        result: list[dict[str, object]] = []
+        for item in self._device_bindings.list_devices():
+            if item.device_id is None:
+                continue
+            result.append(
+                {
+                    "device_id": item.device_id,
+                    "target_mode": item.target_mode,
+                    "last_peer_ip": item.last_peer_ip,
+                    "paired_at_ms": item.paired_at_ms,
+                    "last_connected_at_ms": item.last_connected_at_ms,
+                }
+            )
+        return result
 
     def device_status(self) -> dict[str, object]:
         device = self.device_pairing.snapshot()
         peer_ip = self.device_pairing.expected_peer_ip
         device["reuniting"] = self.device_pairing.reuniting
+        device["confirming"] = self.device_pairing.confirming
+        device["confirm_pending"] = self.device_pairing.confirm_pending
         device["account_device_id"] = self.device_pairing.account_device_id
+        device["local_device_id"] = self.device_pairing.local_device_id
         device["firmware_mode"] = (
             self._device_firmware_mode if device["online"] else None
         )
@@ -693,7 +938,25 @@ class DaemonRuntime:
         )
         device["preview_transport"] = self.preview_udp.snapshot()
         device["lan"] = self.pairing_udp.lan_diagnostics()
-        return {"device": device}
+        return {
+            "device": device,
+            "discovered": self.lan_discovery.list_devices(now=self._clock()),
+            "local_devices": self._public_local_devices(),
+        }
+
+    def _device_discovered(
+        self,
+        response: DiscoverResponse,
+        peer_ip: str,
+        interface: PairingUdpInterface | None,
+    ) -> bool:
+        return self.lan_discovery.record(
+            response,
+            peer_ip=peer_ip,
+            interface_name=interface.interface_name if interface is not None else None,
+            local_ip=interface.local_ip if interface is not None else None,
+            now=self._clock(),
+        )
 
     async def _authorize_hardware_hello(
         self,
@@ -733,33 +996,44 @@ class DaemonRuntime:
             return False
         if self._clock() < self._availability_suppressed_until:
             return False
-        binding = self._device_bindings.load().device
-        allowed_peer_ips = {
-            ip
-            for ip in (binding.last_peer_ip if binding is not None else None, self.device_pairing.expected_peer_ip)
-            if ip
-        }
-        if (
-            binding is None
-            or message.daemon_instance_id != self.device_pairing.daemon_instance_id
-            or message.target_mode != binding.target_mode
-            or peer_ip not in allowed_peer_ips
-        ):
+        if message.daemon_instance_id != self.device_pairing.daemon_instance_id:
+            return False
+        snapshot = self._device_bindings.load()
+        candidates: list[DeviceBinding] = []
+        if snapshot.device is not None:
+            candidates.append(snapshot.device)
+        if not self._local_auto_reunite_paused:
+            for item in snapshot.devices:
+                if item not in candidates:
+                    candidates.append(item)
+        matched: DeviceBinding | None = None
+        for candidate in candidates:
+            if self._local_auto_reunite_paused and candidate.device_id is not None:
+                continue
+            if message.target_mode != candidate.target_mode:
+                continue
+            allowed_peer_ips = {candidate.last_peer_ip}
+            if candidate is snapshot.device and self.device_pairing.expected_peer_ip:
+                allowed_peer_ips.add(self.device_pairing.expected_peer_ip)
+            if peer_ip in allowed_peer_ips:
+                matched = candidate
+                break
+        if matched is None:
             return False
         if waking_reconnecting:
             self.device_pairing.release()
             self.logs.record(
                 "Device availability hint woke reconnect grace window "
-                f"(peer_ip={peer_ip}, mode={binding.target_mode})"
+                f"(peer_ip={peer_ip}, mode={matched.target_mode})"
             )
         self._next_reunite_scan_at = 0.0
-        await self._maybe_start_reunite_scan()
+        await self._maybe_start_reunite_scan(binding=matched)
         if self.device_pairing.state is not DevicePairingState.DISCOVERING:
             return False
         await self.pairing_udp.broadcast_once()
         return True
 
-    async def _maybe_start_reunite_scan(self) -> None:
+    async def _maybe_start_reunite_scan(self, *, binding: DeviceBinding | None = None) -> None:
         """Retry remembered-device discovery using the existing UDP tick."""
 
         if self._device_bindings is None:
@@ -768,7 +1042,16 @@ class DaemonRuntime:
             return
         if self._clock() < self._next_reunite_scan_at:
             return
-        binding = self._device_bindings.load().device
+        if binding is None:
+            snapshot = self._device_bindings.load()
+            if self._local_auto_reunite_paused:
+                binding = (
+                    snapshot.device
+                    if snapshot.device is not None and snapshot.device.device_id is None
+                    else None
+                )
+            else:
+                binding = snapshot.device or (snapshot.devices[0] if snapshot.devices else None)
         if binding is None:
             return
         self._next_reunite_scan_at = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
@@ -779,6 +1062,7 @@ class DaemonRuntime:
             websocket_port=self.external_server.bound_port,
             binding_secret=binding.binding_secret,
             now=self._clock(),
+            local_device_id=binding.device_id,
         )
         try:
             self.pairing_udp.activate(peer_ip=binding.last_peer_ip)
@@ -799,12 +1083,55 @@ class DaemonRuntime:
         )
 
     def _save_device_binding(self, hello: HardwareHello, peer_ip: str) -> None:
-        """Seed/refresh the durable binding after manual pairing or reunite connect."""
+        """Seed/refresh the durable binding after confirm, manual pairing, or reunite."""
 
         if self._device_bindings is None:
             return
-        token = self.device_pairing.take_manual_binding_token()
         now_ms = _utc_now_ms()
+        confirm_binding = self.device_pairing.take_confirm_binding()
+        if confirm_binding is not None:
+            device_id, binding_secret = confirm_binding
+            existing_local = self._device_bindings.get_device(device_id)
+            try:
+                self._device_bindings.upsert_device(
+                    DeviceBinding(
+                        device_id=device_id,
+                        binding_secret=binding_secret,
+                        target_mode=hello.mode,
+                        last_peer_ip=peer_ip,
+                        last_ws_port=self.external_server.bound_port,
+                        paired_at_ms=(
+                            existing_local.paired_at_ms
+                            if existing_local is not None and existing_local.paired_at_ms is not None
+                            else now_ms
+                        ),
+                        last_connected_at_ms=now_ms,
+                    )
+                )
+            except (OSError, ValueError) as exc:
+                self.logs.record(f"Confirmed local device binding save failed ({exc})")
+                return
+            self.logs.record(f"Confirmed local device binding saved (device_id={device_id})")
+            return
+
+        local_device_id = self.device_pairing.local_device_id
+        if local_device_id is not None and self.device_pairing.account_device_id is None:
+            existing_local = self._device_bindings.get_device(local_device_id)
+            if existing_local is not None:
+                try:
+                    self._device_bindings.upsert_device(
+                        replace(
+                            existing_local,
+                            last_peer_ip=peer_ip,
+                            last_ws_port=self.external_server.bound_port,
+                            last_connected_at_ms=now_ms,
+                        )
+                    )
+                except (OSError, ValueError) as exc:
+                    self.logs.record(f"Local device binding refresh failed ({exc})")
+                return
+
+        token = self.device_pairing.take_manual_binding_token()
         snapshot = self._device_bindings.load()
         existing = snapshot.device
         if token is None:
@@ -858,8 +1185,12 @@ class DaemonRuntime:
     def _forget_device_binding(self, reason: str) -> bool:
         if self._device_bindings is None:
             return False
+        local_device_id = self.device_pairing.local_device_id
+        removed = False
         try:
-            removed = self._device_bindings.clear_device()
+            if local_device_id is not None:
+                removed = self._device_bindings.remove_device(local_device_id)
+            removed = self._device_bindings.clear_device() or removed
         except OSError as exc:
             self.logs.record(f"Device binding clear failed ({exc})")
             return False
@@ -886,13 +1217,19 @@ class DaemonRuntime:
             return
         self.device_pairing.device_disconnected(now=self._clock())
         self.logs.record(f"Device connection lost (peer_ip={_peer_ip})")
-        self.pairing_udp.activate(
-            peer_ip=(
-                self.device_pairing.expected_peer_ip
-                if self.device_pairing.account_device_id is None
-                else None
-            ),
+        peer_ip = (
+            self.device_pairing.expected_peer_ip
+            if self.device_pairing.account_device_id is None
+            else None
         )
+        try:
+            self.pairing_udp.activate(peer_ip=peer_ip)
+        except PairingSessionError as exc:
+            self.logs.record(f"Reconnect unicast probe unavailable ({exc})")
+            try:
+                self.pairing_udp.activate()
+            except Exception as fallback_exc:
+                self.logs.record(f"Reconnect UDP activation unavailable ({fallback_exc})")
         await self._publish_device_state(self.device_pairing.snapshot())
 
     async def _device_session_ended(
