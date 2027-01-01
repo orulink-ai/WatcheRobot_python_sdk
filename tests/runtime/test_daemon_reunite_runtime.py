@@ -136,6 +136,10 @@ async def _scenario_account_device_lifecycle(tmp_path: Path) -> None:
                 {**body, "link_key": "AA" * 32},
                 {**body, "link_key": ACCOUNT_LINK_KEY + "\n"},
                 {**body, "other": True},
+                {**body, "peer_ip": "127.0.0.1"},
+                {**body, "peer_ip": "203.0.113.20"},
+                {**body, "peer_ip": "192.168.1.3:8765"},
+                {**body, "peer_ip": ["192.168.1.3"]},
             ):
                 invalid = await client.post(connect_path, json=invalid_body, headers=ACCOUNT_HEADER)
                 assert invalid.status_code == 400
@@ -146,8 +150,14 @@ async def _scenario_account_device_lifecycle(tmp_path: Path) -> None:
             )
             assert browser.status_code == 403
 
-            response = await client.post(connect_path, json=body, headers=ACCOUNT_HEADER)
+            response = await client.post(
+                connect_path, json={**body, "peer_ip": "192.168.31.7"}, headers=ACCOUNT_HEADER
+            )
             assert response.status_code == 202
+            assert "192.168.31.7" not in response.text
+            assert response.json()["device"]["lan"]["probe_status"] in {"not_attempted", "outside_lan"}
+            await runtime.pairing_udp.broadcast_once()
+            assert runtime.pairing_udp.lan_diagnostics()["probe_status"] == "outside_lan"
             assert response.json()["device"]["account_device_id"] == ACCOUNT_DEVICE_ID
             assert ACCOUNT_LINK_KEY not in response.text
             assert (await client.get("/daemon/devices")).json()["device"]["state"] == "discovering"

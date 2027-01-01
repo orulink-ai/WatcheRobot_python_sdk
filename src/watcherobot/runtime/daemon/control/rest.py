@@ -32,6 +32,7 @@ from watcherobot.runtime.daemon.application.session import (
 )
 from watcherobot.runtime.daemon.pairing.protocol import ACCOUNT_DEVICE_ID_PATTERN, is_account_link_key
 from watcherobot.runtime.daemon.pairing.session import PairingSessionError
+from watcherobot.runtime.daemon.pairing.udp import is_account_peer_ip
 from watcherobot.runtime.daemon.port_diagnostics import (
     RuntimePortConflictError,
     classify_port_bind_error,
@@ -107,7 +108,7 @@ async def _account_device_payload(request: Request, fields: set[str]) -> dict[st
         payload = await request.json()
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise PairingSessionError("invalid_account_device") from None
-    allowed = (fields, fields | {"link_key"}) if fields == {"device_id"} else (fields,)
+    allowed = (fields, fields | ({"link_key"} if fields == {"device_id"} else {"peer_ip"}))
     if not isinstance(payload, dict) or payload.keys() not in allowed:
         raise PairingSessionError("invalid_account_device")
     device_id = payload["device_id"]
@@ -196,7 +197,9 @@ class ApplicationController(Protocol):
     async def disconnect_device(self) -> bool:
         """Explicitly release the Daemon-owned device session."""
 
-    async def connect_account_device(self, device_id: str, link_key: str) -> dict[str, Any]:
+    async def connect_account_device(
+        self, device_id: str, link_key: str, *, peer_ip: str | None = None,
+    ) -> dict[str, Any]:
         """Discover the one device identified by the account credential."""
 
     async def disconnect_account_device(self, device_id: str, link_key: str | None = None) -> bool:
@@ -616,7 +619,14 @@ class DaemonControlAPI:
                 link_key = payload["link_key"]
                 if not is_account_link_key(link_key):
                     raise PairingSessionError("invalid_account_device")
-                status = await self._controller.connect_account_device(payload["device_id"], link_key)
+                if "peer_ip" in payload:
+                    if not is_account_peer_ip(payload["peer_ip"]):
+                        raise PairingSessionError("invalid_account_device")
+                    status = await self._controller.connect_account_device(
+                        payload["device_id"], link_key, peer_ip=payload["peer_ip"],
+                    )
+                else:
+                    status = await self._controller.connect_account_device(payload["device_id"], link_key)
             except PairingSessionError as exc:
                 status_code = 409 if exc.code == "device_slot_occupied" else 400
                 return JSONResponse(status_code=status_code, content={"error": exc.code}, headers=no_store)
