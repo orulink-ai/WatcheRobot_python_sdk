@@ -27,8 +27,9 @@ from typing import Any, Literal, Mapping, TypeGuard
 LAN_PAIRING_PROTOCOL = "watcher-lan-pairing"
 LAN_PAIRING_VERSION = "1.0"
 LAN_PAIRING_REUNITE_VERSION = "1.1"
+LAN_PAIRING_CONFIRM_VERSION = "1.2"
 LAN_PAIRING_HELLO_VERSIONS = frozenset(
-    {LAN_PAIRING_VERSION, LAN_PAIRING_REUNITE_VERSION}
+    {LAN_PAIRING_VERSION, LAN_PAIRING_REUNITE_VERSION, LAN_PAIRING_CONFIRM_VERSION}
 )
 LAN_PAIRING_TARGET_MODE_DESKTOP_LINK = "desktop_link"
 LAN_PAIRING_TARGET_MODE_PYTHON_SDK = "python_sdk"
@@ -42,6 +43,14 @@ MAX_UDP_PAYLOAD_BYTES = 2048
 MAX_HELLO_PAYLOAD_BYTES = 4096
 _BINDING_SECRET_KDF_INFO = b"watcher-link-binding-v1"
 _REUNITE_MAC_PREFIX = "watcher-link-reunite-v1"
+_CONFIRM_TRANSCRIPT_PREFIX = "watcher-confirm-v1"
+_DESKTOP_MCP_KEY_LABEL = b"watcher-desktop-mcp-key-v1"
+_CONFIRM_REJECT_REASONS = frozenset(
+    {"user_rejected", "confirm_timeout", "device_busy", "modal_blocked"}
+)
+_DISCOVER_AVAILABILITIES = frozenset({"ready", "busy"})
+MAX_HOST_NAME_CHARS = 32
+DEFAULT_HOST_NAME = "Watcher Desktop"
 
 _LOWER_HEX_32 = re.compile(r"^[0-9a-f]{32}$")
 _LOWER_HEX_64 = re.compile(r"^[0-9a-f]{64}$")
@@ -68,8 +77,16 @@ _UDP_FIELDS = {
     | {"nonce", "target_mode", "websocket_port"},
     "link.reunite.accept": _COMMON_UDP_FIELDS
     | {"nonce", "target_mode", "response_mac", "session_token"},
+    "pair.confirm.request": _COMMON_UDP_FIELDS
+    | {"device_id", "target_mode", "websocket_port", "host_name", "client_public_key"},
+    "pair.confirm.pending": _COMMON_UDP_FIELDS | {"device_id", "expires_in_ms"},
+    "pair.confirm.accept": _COMMON_UDP_FIELDS
+    | {"device_id", "target_mode", "device_public_key", "confirm_mac"},
+    "pair.confirm.reject": _COMMON_UDP_FIELDS | {"device_id", "reason"},
+    "pair.confirm.cancel": _COMMON_UDP_FIELDS | {"device_id"},
 }
-# Legacy datagrams stay frozen on 1.0; reunite datagrams always speak 1.1.
+# Legacy datagrams stay frozen on 1.0; reunite datagrams always speak 1.1;
+# discovery and ECDH on-device confirmation speak 1.2.
 _UDP_TYPE_VERSIONS: dict[str, str] = {
     message_type: LAN_PAIRING_VERSION for message_type in _LEGACY_UDP_TYPES
 }
@@ -77,6 +94,11 @@ _UDP_TYPE_VERSIONS.update(
     {
         "link.reunite.request": LAN_PAIRING_REUNITE_VERSION,
         "link.reunite.accept": LAN_PAIRING_REUNITE_VERSION,
+        "pair.confirm.request": LAN_PAIRING_CONFIRM_VERSION,
+        "pair.confirm.pending": LAN_PAIRING_CONFIRM_VERSION,
+        "pair.confirm.accept": LAN_PAIRING_CONFIRM_VERSION,
+        "pair.confirm.reject": LAN_PAIRING_CONFIRM_VERSION,
+        "pair.confirm.cancel": LAN_PAIRING_CONFIRM_VERSION,
     }
 )
 _HELLO_FIELDS = frozenset({"type", "code", "data"})
@@ -167,6 +189,79 @@ class LinkReuniteAccept:
 
 
 @dataclass(frozen=True)
+class DiscoverRequest:
+    """Stateless LAN probe requesting public Watcher identities."""
+
+    scan_id: str
+    daemon_instance_id: str
+
+
+@dataclass(frozen=True)
+class DiscoverResponse:
+    """Unauthenticated public presence reply from a LAN Watcher device."""
+
+    scan_id: str
+    device_id: str
+    firmware_mode: str
+    availability: str
+    confirm_supported: bool
+
+
+@dataclass(frozen=True)
+class PairConfirmRequest:
+    """Directed request asking the robot to display an on-screen wheel confirm."""
+
+    request_id: str
+    daemon_instance_id: str
+    device_id: str
+    target_mode: str
+    websocket_port: int
+    host_name: str
+    client_public_key: str
+
+
+@dataclass(frozen=True)
+class PairConfirmPending:
+    """Device acknowledgement that the on-screen confirmation modal is open."""
+
+    request_id: str
+    daemon_instance_id: str
+    device_id: str
+    expires_in_ms: int
+
+
+@dataclass(frozen=True)
+class PairConfirmAccept:
+    """Device approval carrying its ephemeral X25519 key and transcript MAC."""
+
+    request_id: str
+    daemon_instance_id: str
+    device_id: str
+    target_mode: str
+    device_public_key: str
+    confirm_mac: str
+
+
+@dataclass(frozen=True)
+class PairConfirmReject:
+    """Device refusal or timeout while handling an on-screen confirmation."""
+
+    request_id: str
+    daemon_instance_id: str
+    device_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class PairConfirmCancel:
+    """Daemon notice dismissing an open confirmation modal on the robot."""
+
+    request_id: str
+    daemon_instance_id: str
+    device_id: str
+
+
+@dataclass(frozen=True)
 class HardwareHello:
     pair_request_id: str
     daemon_instance_id: str
@@ -187,6 +282,13 @@ UdpMessage = (
     | PairCancel
     | LinkReuniteRequest
     | LinkReuniteAccept
+    | DiscoverRequest
+    | DiscoverResponse
+    | PairConfirmRequest
+    | PairConfirmPending
+    | PairConfirmAccept
+    | PairConfirmReject
+    | PairConfirmCancel
 )
 RawPayload = Mapping[str, object] | str | bytes
 
@@ -283,6 +385,24 @@ def _require_websocket_port(payload: Mapping[str, object]) -> int:
     return websocket_port
 
 
+def _require_device_id(payload: Mapping[str, object]) -> str:
+    device_id = _require_string(payload, "device_id")
+    if ACCOUNT_DEVICE_ID_PATTERN.fullmatch(device_id) is None:
+        raise PairingProtocolError("device_id has invalid format")
+    return device_id
+
+
+def sanitize_host_name(value: str | None) -> str:
+    """Clean a computer name for safe display on the robot circular screen."""
+
+    if not isinstance(value, str):
+        return DEFAULT_HOST_NAME
+    cleaned = "".join(ch for ch in value if ch.isprintable() and ch not in "\r\n\t").strip()
+    if not cleaned:
+        return DEFAULT_HOST_NAME
+    return cleaned[:MAX_HOST_NAME_CHARS]
+
+
 def parse_udp_message(payload: RawPayload) -> UdpMessage | LinkReuniteAvailable:
     """Parse one strict UDP pairing message without changing runtime state."""
 
@@ -297,6 +417,39 @@ def parse_udp_message(payload: RawPayload) -> UdpMessage | LinkReuniteAvailable:
         return LinkReuniteAvailable(
             daemon_instance_id=_require_lower_hex(message, "daemon_instance_id", _LOWER_HEX_32),
             target_mode=_require_target_mode(message, "target_mode"),
+        )
+    if message_type == "discover.request":
+        _require_exact_fields(message, frozenset({
+            "type", "protocol", "version", "scan_id", "daemon_instance_id",
+        }))
+        _require_literal(message, "protocol", LAN_PAIRING_PROTOCOL)
+        _require_literal(message, "version", LAN_PAIRING_CONFIRM_VERSION)
+        return DiscoverRequest(
+            scan_id=_require_lower_hex(message, "scan_id", _LOWER_HEX_32),
+            daemon_instance_id=_require_lower_hex(message, "daemon_instance_id", _LOWER_HEX_32),
+        )
+    if message_type == "discover.response":
+        _require_exact_fields(message, frozenset({
+            "type", "protocol", "version", "scan_id", "device_id",
+            "firmware_mode", "availability", "confirm_supported",
+        }))
+        _require_literal(message, "protocol", LAN_PAIRING_PROTOCOL)
+        _require_literal(message, "version", LAN_PAIRING_CONFIRM_VERSION)
+        firmware_mode = _require_string(message, "firmware_mode")
+        if firmware_mode not in SUPPORTED_FIRMWARE_MODES:
+            raise PairingProtocolError(f"firmware_mode is unsupported: {firmware_mode}")
+        availability = _require_string(message, "availability")
+        if availability not in _DISCOVER_AVAILABILITIES:
+            raise PairingProtocolError(f"availability is unsupported: {availability}")
+        confirm_supported = message.get("confirm_supported")
+        if type(confirm_supported) is not bool:
+            raise PairingProtocolError("confirm_supported must be a boolean")
+        return DiscoverResponse(
+            scan_id=_require_lower_hex(message, "scan_id", _LOWER_HEX_32),
+            device_id=_require_device_id(message),
+            firmware_mode=firmware_mode,
+            availability=availability,
+            confirm_supported=confirm_supported,
         )
     expected_fields = _UDP_FIELDS.get(message_type)
     if expected_fields is None:
@@ -388,17 +541,74 @@ def parse_udp_message(payload: RawPayload) -> UdpMessage | LinkReuniteAvailable:
             request_mac=request_mac,
         )
 
-    return LinkReuniteAccept(
+    if message_type == "link.reunite.accept":
+        return LinkReuniteAccept(
+            request_id=request_id,
+            daemon_instance_id=daemon_instance_id,
+            nonce=_require_lower_hex(message, "nonce", _LOWER_HEX_32),
+            target_mode=_require_target_mode(message, "target_mode"),
+            response_mac=_require_lower_hex(message, "response_mac", _LOWER_HEX_64),
+            session_token=_require_lower_hex(
+                message,
+                "session_token",
+                _LOWER_HEX_64,
+            ),
+        )
+
+    if message_type == "pair.confirm.request":
+        host_name = _require_string(message, "host_name")
+        if (
+            not host_name
+            or len(host_name) > MAX_HOST_NAME_CHARS
+            or any(not ch.isprintable() or ch in "\r\n\t" for ch in host_name)
+        ):
+            raise PairingProtocolError("host_name has invalid format")
+        return PairConfirmRequest(
+            request_id=request_id,
+            daemon_instance_id=daemon_instance_id,
+            device_id=_require_device_id(message),
+            target_mode=_require_target_mode(message, "target_mode"),
+            websocket_port=_require_websocket_port(message),
+            host_name=host_name,
+            client_public_key=_require_lower_hex(message, "client_public_key", _LOWER_HEX_64),
+        )
+
+    if message_type == "pair.confirm.pending":
+        expires_in_ms = message.get("expires_in_ms")
+        if type(expires_in_ms) is not int or not 1000 <= expires_in_ms <= 60000:
+            raise PairingProtocolError("expires_in_ms must be within 1000..60000")
+        return PairConfirmPending(
+            request_id=request_id,
+            daemon_instance_id=daemon_instance_id,
+            device_id=_require_device_id(message),
+            expires_in_ms=expires_in_ms,
+        )
+
+    if message_type == "pair.confirm.accept":
+        return PairConfirmAccept(
+            request_id=request_id,
+            daemon_instance_id=daemon_instance_id,
+            device_id=_require_device_id(message),
+            target_mode=_require_target_mode(message, "target_mode"),
+            device_public_key=_require_lower_hex(message, "device_public_key", _LOWER_HEX_64),
+            confirm_mac=_require_lower_hex(message, "confirm_mac", _LOWER_HEX_64),
+        )
+
+    if message_type == "pair.confirm.reject":
+        reason = _require_string(message, "reason")
+        if reason not in _CONFIRM_REJECT_REASONS:
+            raise PairingProtocolError(f"reason is unsupported: {reason}")
+        return PairConfirmReject(
+            request_id=request_id,
+            daemon_instance_id=daemon_instance_id,
+            device_id=_require_device_id(message),
+            reason=reason,
+        )
+
+    return PairConfirmCancel(
         request_id=request_id,
         daemon_instance_id=daemon_instance_id,
-        nonce=_require_lower_hex(message, "nonce", _LOWER_HEX_32),
-        target_mode=_require_target_mode(message, "target_mode"),
-        response_mac=_require_lower_hex(message, "response_mac", _LOWER_HEX_64),
-        session_token=_require_lower_hex(
-            message,
-            "session_token",
-            _LOWER_HEX_64,
-        ),
+        device_id=_require_device_id(message),
     )
 
 
@@ -511,6 +721,28 @@ def redact_sensitive_fields(value: Any) -> Any:
 def encode_udp_message(message: UdpMessage) -> bytes:
     """Serialize an already validated UDP message into one compact datagram."""
 
+    if isinstance(message, DiscoverRequest):
+        payload: dict[str, object] = {
+            "type": "discover.request",
+            "protocol": LAN_PAIRING_PROTOCOL,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "scan_id": message.scan_id,
+            "daemon_instance_id": message.daemon_instance_id,
+        }
+        return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    if isinstance(message, DiscoverResponse):
+        payload = {
+            "type": "discover.response",
+            "protocol": LAN_PAIRING_PROTOCOL,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "scan_id": message.scan_id,
+            "device_id": message.device_id,
+            "firmware_mode": message.firmware_mode,
+            "availability": message.availability,
+            "confirm_supported": message.confirm_supported,
+        }
+        return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
     common = {
         "protocol": LAN_PAIRING_PROTOCOL,
         "version": LAN_PAIRING_VERSION,
@@ -568,6 +800,50 @@ def encode_udp_message(message: UdpMessage) -> bytes:
             "target_mode": message.target_mode,
             "response_mac": message.response_mac,
             "session_token": message.session_token,
+        }
+    elif isinstance(message, PairConfirmRequest):
+        payload = {
+            "type": "pair.confirm.request",
+            **common,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "device_id": message.device_id,
+            "target_mode": message.target_mode,
+            "websocket_port": message.websocket_port,
+            "host_name": message.host_name,
+            "client_public_key": message.client_public_key,
+        }
+    elif isinstance(message, PairConfirmPending):
+        payload = {
+            "type": "pair.confirm.pending",
+            **common,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "device_id": message.device_id,
+            "expires_in_ms": message.expires_in_ms,
+        }
+    elif isinstance(message, PairConfirmAccept):
+        payload = {
+            "type": "pair.confirm.accept",
+            **common,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "device_id": message.device_id,
+            "target_mode": message.target_mode,
+            "device_public_key": message.device_public_key,
+            "confirm_mac": message.confirm_mac,
+        }
+    elif isinstance(message, PairConfirmReject):
+        payload = {
+            "type": "pair.confirm.reject",
+            **common,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "device_id": message.device_id,
+            "reason": message.reason,
+        }
+    elif isinstance(message, PairConfirmCancel):
+        payload = {
+            "type": "pair.confirm.cancel",
+            **common,
+            "version": LAN_PAIRING_CONFIRM_VERSION,
+            "device_id": message.device_id,
         }
     else:
         raise TypeError(f"unsupported UDP pairing message: {type(message)!r}")
@@ -639,6 +915,53 @@ def account_reunite_mac(
 
 def is_account_link_key(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and _LOWER_HEX_64.fullmatch(value) is not None
+
+
+def derive_confirm_secrets(
+    *,
+    shared_secret: bytes,
+    request_id: str,
+    daemon_instance_id: str,
+    device_id: str,
+    target_mode: str,
+    websocket_port: int,
+    client_public_key: str,
+    device_public_key: str,
+) -> tuple[str, str, str]:
+    """Derive ``(session_token, binding_secret, confirm_mac)`` from X25519 ECDH."""
+
+    if len(shared_secret) != 32:
+        raise PairingProtocolError("shared_secret must be 32 bytes")
+    transcript = "|".join(
+        (
+            _CONFIRM_TRANSCRIPT_PREFIX,
+            request_id,
+            daemon_instance_id,
+            device_id,
+            target_mode,
+            str(websocket_port),
+            client_public_key,
+            device_public_key,
+        )
+    )
+    session_token = hmac.digest(
+        shared_secret, f"session|{transcript}".encode("ascii"), "sha256"
+    ).hex()
+    binding_secret = hmac.digest(
+        shared_secret, f"binding|{transcript}".encode("ascii"), "sha256"
+    ).hex()
+    confirm_mac = hmac.digest(
+        shared_secret, f"accept|{transcript}".encode("ascii"), "sha256"
+    ).hex()
+    return session_token, binding_secret, confirm_mac
+
+
+def derive_desktop_mcp_key(binding_secret: str) -> str:
+    """Derive the LAN Desktop MCP TLS/auth key from a local binding secret."""
+
+    return hmac.digest(
+        bytes.fromhex(binding_secret), _DESKTOP_MCP_KEY_LABEL, "sha256"
+    ).hex()
 
 
 def build_hardware_hello_ack() -> dict[str, object]:
