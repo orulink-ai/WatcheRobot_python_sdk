@@ -6,6 +6,7 @@ import asyncio
 import json
 
 from watcherobot.runtime.daemon.pairing.protocol import (
+    HardwareHello,
     LinkReuniteAccept,
     LinkReuniteRequest,
     account_reunite_mac,
@@ -281,6 +282,211 @@ def test_account_peer_hint_is_not_reused_after_credential_change_for_same_device
                     encode_udp_message(response), (LAST_PEER_IP, 37021), interface=ETHERNET,
                 )
                 assert await service.cancel_pairing()
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def start_account(session: DevicePairingSession, *, now: float = 100.0) -> None:
+    session.start_reunite_scan(
+        request_id=REUNITE_REQUEST_ID,
+        nonce=NONCE,
+        target_mode="desktop_link",
+        websocket_port=8765,
+        binding_secret=BINDING_SECRET,
+        now=now,
+        device_id="WR-0123-4567-89AB-CDEF",
+    )
+
+
+def test_first_account_connection_with_broadcast_filtered_uses_only_current_hint() -> None:
+    async def scenario() -> None:
+        session, service, factory = make_service()
+        await service.start()
+        try:
+            start_account(session)
+            service.activate(account_peer_ip=LAST_PEER_IP)
+            assert service.lan_diagnostics()["probe_status"] == "not_attempted"
+            channel = factory.channels[ETHERNET]
+
+            def blocked(_data: bytes) -> None:
+                raise OSError("filtered")
+
+            channel.send_broadcast = blocked  # type: ignore[method-assign]
+            for _ in range(8):
+                await service.broadcast_once()
+            assert not channel.closed and len(channel.unicasts) == 3
+            assert service.lan_diagnostics()["probe_status"] == "sent"
+            data, peer = channel.unicasts[-1]
+            assert peer == (LAST_PEER_IP, 37021)
+            request = parse_udp_message(data)
+            assert isinstance(request, LinkReuniteRequest)
+            assert not await service.handle_datagram(
+                encode_udp_message(make_accept()), peer, interface=ETHERNET
+            )
+            assert service.lan_diagnostics()["probe_status"] == "reply_rejected"
+            assert session.state is DevicePairingState.DISCOVERING
+            accept = make_accept(
+                session_token=account_reunite_mac(
+                    BINDING_SECRET,
+                    request,
+                    purpose="account-accept",
+                )
+            )
+            assert await service.handle_datagram(encode_udp_message(accept), peer, interface=ETHERNET)
+            assert service.lan_diagnostics()["probe_status"] == "reply_accepted"
+            assert session.state is DevicePairingState.CONNECTING
+            session.connect_device(
+                HardwareHello(
+                    pair_request_id=REUNITE_REQUEST_ID,
+                    daemon_instance_id=DAEMON_ID,
+                    mode="desktop_link",
+                    session_token=account_reunite_mac(BINDING_SECRET, request, purpose="account-session"),
+                ),
+                peer_ip=LAST_PEER_IP,
+                now=101.0,
+            )
+            assert session.state is DevicePairingState.CONNECTED
+            assert LAST_PEER_IP not in json.dumps(service.lan_diagnostics())
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_isolation_timeout_new_address_and_hotspot_invalidate_unverified_target() -> None:
+    async def scenario() -> None:
+        now = [100.0]
+        visible = [ETHERNET]
+        session, service, factory = make_service(
+            clock=lambda: now[0],
+            interface_provider=lambda: tuple(visible),
+        )
+        await service.start()
+        try:
+            start_account(session)
+            service.activate(account_peer_ip=LAST_PEER_IP)
+            await service.broadcast_once()
+            eth = factory.channels[ETHERNET]
+            assert eth.unicasts[0][0] == eth.broadcasts[0]
+            now[0] += 15
+            assert await service.expire_once()
+            assert service.lan_diagnostics()["probe_status"] == "no_valid_reply"
+            assert session.snapshot()["last_error"] == "reunite_unavailable"
+            start_account(session, now=now[0])
+            service.activate()
+            await service.broadcast_once()
+            assert service.lan_diagnostics()["probe_status"] == "no_candidate"
+            assert len(eth.unicasts) == 1
+            await service.cancel_pairing()
+            start_account(session, now=now[0])
+            service.activate(account_peer_ip="192.168.31.22")
+            await service.broadcast_once()
+            assert eth.unicasts[-1][1] == ("192.168.31.22", 37021)
+            hotspot = PairingUdpInterface("Wi-Fi", "172.20.10.2", "255.255.255.240", "172.20.10.15")
+            visible[:] = [hotspot]
+            await service.broadcast_once()
+            assert not factory.channels[hotspot].unicasts
+            assert factory.channels[hotspot].broadcasts
+            assert service.lan_diagnostics()["probe_status"] == "outside_lan"
+            await service.cancel_pairing()
+            start_account(session, now=now[0])
+            service.activate(account_peer_ip="172.20.10.3")
+            await service.broadcast_once()
+            assert factory.channels[hotspot].unicasts[-1][1] == ("172.20.10.3", 37021)
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_hint_binds_after_refresh_and_expiry_is_not_a_network_change() -> None:
+    async def scenario() -> None:
+        now = [100.0]
+        visible = [ETHERNET]
+        session, service, factory = make_service(
+            clock=lambda: now[0],
+            interface_provider=lambda: tuple(visible),
+        )
+        await service.start()
+        try:
+            hotspot = PairingUdpInterface("Wi-Fi", "172.20.10.2", "255.255.255.240", "172.20.10.15")
+            visible[:] = [hotspot]
+            start_account(session)
+            service.activate(account_peer_ip="172.20.10.3")
+            await service.broadcast_once()
+            assert factory.channels[hotspot].unicasts[0][1] == ("172.20.10.3", 37021)
+            assert not factory.channels[ETHERNET].unicasts
+            now[0] += 11
+            await service.broadcast_once()
+            assert await service.expire_once()
+            assert service.lan_diagnostics()["probe_status"] == "no_valid_reply"
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_idle_logout_discards_verified_peer_even_after_callback_timeout() -> None:
+    async def scenario() -> None:
+        now = [100.0]
+        session, service, factory = make_service(clock=lambda: now[0])
+        await service.start()
+        try:
+            start_account(session)
+            await service.broadcast_once()
+            eth = factory.channels[ETHERNET]
+            request = parse_udp_message(eth.broadcasts[-1])
+            assert isinstance(request, LinkReuniteRequest)
+            accept = make_accept(
+                session_token=account_reunite_mac(
+                    BINDING_SECRET,
+                    request,
+                    purpose="account-accept",
+                )
+            )
+            assert await service.handle_datagram(
+                encode_udp_message(accept),
+                (LAST_PEER_IP, 37021),
+                interface=ETHERNET,
+            )
+            now[0] += 60
+            assert await service.expire_once()
+            assert session.snapshot()["last_error"] == "device_connect_timeout"
+            service.forget_idle_peer("WR-0123-4567-89AB-CDEF")
+            start_account(session, now=now[0])
+            service.activate()
+            await service.broadcast_once()
+            assert not eth.unicasts
+            assert service.lan_diagnostics()["probe_status"] == "no_candidate"
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_address_hint_never_targets_self_broadcast_ambiguous_or_unrelated_network() -> None:
+    async def scenario() -> None:
+        visible = [ETHERNET]
+        session, service, factory = make_service(interface_provider=lambda: tuple(visible))
+        await service.start()
+        try:
+            for address in (ETHERNET.local_ip, ETHERNET.broadcast_ip, "192.168.31.0", "10.1.2.3"):
+                start_account(session)
+                service.activate(account_peer_ip=address)
+                assert await service.broadcast_once()
+                assert service.lan_diagnostics()["probe_status"] == "outside_lan"
+                assert not factory.channels[ETHERNET].unicasts
+                await service.cancel_pairing()
+            visible.append(
+                PairingUdpInterface("WiFi", "192.168.31.88", ETHERNET.netmask, ETHERNET.broadcast_ip)
+            )
+            await service.refresh_channels()
+            start_account(session)
+            service.activate(account_peer_ip=LAST_PEER_IP)
+            assert await service.broadcast_once()
+            assert all(not ch.unicasts for ch in factory.channels.values())
         finally:
             await service.stop()
 

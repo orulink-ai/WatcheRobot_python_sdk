@@ -25,7 +25,6 @@ from watcherobot.runtime.daemon.pairing.udp import (
 )
 from watcherobot.runtime.daemon.udp_socket import create_udp_socket
 
-
 DAEMON_ID = "f730f29e670c49f7a3320c4314eb9805"
 REQUEST_ID = "21a9dbf05ea3443480e62076f79a3b12"
 SESSION_TOKEN = (
@@ -483,10 +482,12 @@ def test_udp_service_reopens_channel_after_broadcast_failure() -> None:
         wifi = lan("Wi-Fi", "192.168.1.20", "192.168.1.255")
         factory = RecoveringFactory()
         session = make_session()
+        events: list[str] = []
         service = PairingUdpService(
             session=session,
             interface_provider=lambda: (wifi,),
             channel_factory=factory,
+            event_logger=events.append,
         )
         await service.start()
         session.start_pairing(
@@ -497,6 +498,7 @@ def test_udp_service_reopens_channel_after_broadcast_failure() -> None:
         )
 
         assert not await service.broadcast_once()
+        assert not any("probe submitted" in e for e in events)
         assert factory.created[0].closed
         assert service.active_interfaces == ()
         assert service.lan_diagnostics()["failed_interfaces"] == 1
@@ -505,6 +507,10 @@ def test_udp_service_reopens_channel_after_broadcast_failure() -> None:
         assert service.lan_diagnostics()["failed_interfaces"] == 0
         assert len(factory.created) == 2
         assert len(factory.created[1].broadcasts) == 1
+        assert await service.broadcast_once()
+        assert [e for e in events if "probe submitted" in e] == [
+            "Pairing UDP probe submitted"
+        ]
         await service.stop()
 
     asyncio.run(scenario())

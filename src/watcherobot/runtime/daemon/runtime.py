@@ -67,7 +67,7 @@ from watcherobot.runtime.daemon.pairing.session import (
     DevicePairingState,
     PairingSessionError,
 )
-from watcherobot.runtime.daemon.pairing.udp import PairingUdpService
+from watcherobot.runtime.daemon.pairing.udp import PairingUdpService, is_account_peer_ip
 from watcherobot.runtime.daemon.port_diagnostics import (
     DEFAULT_EXTERNAL_PORT,
     DEFAULT_EXTERNAL_PORT_FALLBACK_CANDIDATES,
@@ -533,14 +533,20 @@ class DaemonRuntime:
         self.logs.record("Device pairing cancelled")
         return self.device_status()
 
-    async def connect_account_device(self, device_id: str, link_key: str) -> dict[str, object]:
+    async def connect_account_device(
+        self, device_id: str, link_key: str, *, peer_ip: str | None = None,
+    ) -> dict[str, object]:
         async with self._device_control_lock:
-            return await self._connect_account_device_control(device_id, link_key)
+            return await self._connect_account_device_control(device_id, link_key, peer_ip=peer_ip)
 
-    async def _connect_account_device_control(self, device_id: str, link_key: str) -> dict[str, object]:
+    async def _connect_account_device_control(
+        self, device_id: str, link_key: str, *, peer_ip: str | None = None,
+    ) -> dict[str, object]:
         """Scan for the account's chosen device without replacing an active session."""
 
         if ACCOUNT_DEVICE_ID_PATTERN.fullmatch(device_id) is None or not is_account_link_key(link_key):
+            raise PairingSessionError("invalid_account_device")
+        if peer_ip is not None and not is_account_peer_ip(peer_ip):
             raise PairingSessionError("invalid_account_device")
         if self.device_pairing.account_device_id == device_id:
             if self.device_pairing.matches_account_credential(device_id, link_key):
@@ -561,7 +567,7 @@ class DaemonRuntime:
             device_id=device_id,
         )
         try:
-            self.pairing_udp.activate()
+            self.pairing_udp.activate(account_peer_ip=peer_ip)
         except Exception:
             self.device_pairing.release()
             raise
@@ -578,6 +584,7 @@ class DaemonRuntime:
         """Release the matching account session and preserve any manual binding."""
 
         if self.device_pairing.account_device_id != device_id:
+            self.pairing_udp.forget_idle_peer(device_id)
             return False
         if link_key is not None and not self.device_pairing.matches_account_credential(device_id, link_key):
             return False
@@ -597,6 +604,7 @@ class DaemonRuntime:
         return await self._disconnect_device_session() or forgotten
 
     async def _disconnect_device_session(self, *, reason: str = "disconnect_requested") -> bool:
+        self.pairing_udp.clear_account_hint()
         state = self.device_pairing.state
         if state is DevicePairingState.IDLE:
             self.logs.record("Device disconnect ignored (no active session)")

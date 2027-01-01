@@ -56,3 +56,7 @@
 - PR #200 第二次复核。73fdc72 的 SDK 全量 2634 项通过、64 项跳过，运行时 514 项通过、6 项跳过。macOS 回环 UDP 实际触发 EMSGSIZE 后同一套接字收发正常。
 - Red：模拟 Win32 别名转换抛出 ctypes.ArgumentError 或 TypeError，二者均逃逸，可能终止后台发现。Green：声明别名、LUID、接口索引的参数与返回类型，绑定失败时沿用原源地址。额外验证本地化网卡名、隧道别名及网络字节序，UDP 两组 28 通过、Windows 专属 1 跳过。mypy 147 个文件通过。已核对 diff 及 git diff --check。
 - 明确 Windows Proactor 的发送入队与异步回调时序。延迟错误仍按未知方向的异常通道处理，下一次刷新重建。Windows 真机验收需复核 failed_interfaces、unicast_probe 和真实网卡索引。此轮仅使用模拟 Win32 API，未修改业务路由或授权。配套 WatcheRobot_client #291 已合入 dev 72b3aa57。
+
+## 后续补充
+
+2027-01-01 18:25 +08:00，KID / Codex。[客户端 #299 配套记录](../../2027-01-01/2027-01-01_180925_KID_issue-299_发现发送诊断/index.md) 补充发现请求首次提交成功的本地事件，沿用相同的配对、路由与授权边界。
