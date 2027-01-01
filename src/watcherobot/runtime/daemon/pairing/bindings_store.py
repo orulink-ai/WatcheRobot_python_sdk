@@ -122,7 +122,13 @@ class DeviceBindingsStore:
         return None
 
     def upsert_device(self, binding: DeviceBinding) -> DeviceBindingsSnapshot:
-        """Insert or replace one local device binding indexed by ``device_id``."""
+        """Insert or replace one local device binding indexed by ``device_id``.
+
+        Compatibility note: the store keeps ``version = 1`` and mirrors the most
+        recently used local device in ``device`` only for Daemon v1.2+ readers;
+        downgrading to a pre-v1.2 Daemon is unsupported for multi-device entries
+        (pre-v1.2 readers ignore unknown ``devices`` and do not consume ``device_id``).
+        """
 
         if binding.device_id is None or _DEVICE_ID.fullmatch(binding.device_id) is None:
             raise ValueError("device_id must be a valid WR device identifier")

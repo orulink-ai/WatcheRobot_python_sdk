@@ -1040,6 +1040,13 @@ def test_local_disconnect_revokes_mcp_key_pauses_reunite_and_guards_account_sess
             assert await runtime.disconnect_local_device(None) is False
             assert runtime.device_pairing.account_device_id == DEVICE_ID_B
             assert runtime.device_pairing.state is DevicePairingState.DISCOVERING
+
+            # Luxiao review regression: cancel_confirm_device must reject when no confirm is active
+            # so it never cancels an unrelated account/manual pairing session.
+            with pytest.raises(PairingSessionError) as exc_info:
+                await runtime.cancel_confirm_device()
+            assert exc_info.value.code == "no_confirm_in_progress"
+            assert runtime.device_pairing.account_device_id == DEVICE_ID_B
         finally:
             await runtime.stop()
 

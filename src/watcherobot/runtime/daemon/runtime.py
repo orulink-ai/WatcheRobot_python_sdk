@@ -779,6 +779,9 @@ class DaemonRuntime:
         return self.device_status()
 
     async def cancel_confirm_device(self) -> dict[str, object]:
+        async with self._device_control_lock:
+            if not self.device_pairing.confirming:
+                raise PairingSessionError("no_confirm_in_progress")
         return await self.cancel_device_pairing()
 
     async def connect_local_device(
@@ -1223,14 +1226,18 @@ class DaemonRuntime:
             else None
         )
         try:
-            self.pairing_udp.activate(peer_ip=peer_ip)
-        except PairingSessionError as exc:
-            self.logs.record(f"Reconnect unicast probe unavailable ({exc})")
             try:
-                self.pairing_udp.activate()
-            except Exception as fallback_exc:
-                self.logs.record(f"Reconnect UDP activation unavailable ({fallback_exc})")
-        await self._publish_device_state(self.device_pairing.snapshot())
+                self.pairing_udp.activate(peer_ip=peer_ip)
+            except Exception as exc:
+                self.logs.record(f"Reconnect unicast probe unavailable ({exc})")
+                try:
+                    self.pairing_udp.activate()
+                except Exception as fallback_exc:
+                    self.logs.record(
+                        f"Reconnect UDP activation unavailable ({fallback_exc})"
+                    )
+        finally:
+            await self._publish_device_state(self.device_pairing.snapshot())
 
     async def _device_session_ended(
         self,
