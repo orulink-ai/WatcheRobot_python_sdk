@@ -675,7 +675,16 @@ class PairingUdpService:
         if not self._session.account_device_id and self._target_peer_ip:
             channel = self._channel_for_peer(self._target_peer_ip)
             if channel is None and self._session.local_device_id is not None:
-                channel = next(iter(self._channels.values()), None)
+                # Prefer non-tunnel physical LAN interfaces (active_interfaces sorts
+                # tunnel_hint=False first) rather than arbitrary dict insertion order.
+                channel = next(
+                    (
+                        ch
+                        for iface in self.active_interfaces
+                        if (ch := self._channels.get(iface)) is not None
+                    ),
+                    None,
+                )
             return channel, self._target_peer_ip
         # An account response is only a short-lived destination hint. The new
         # request is signed for the original adapter and authenticated as usual.

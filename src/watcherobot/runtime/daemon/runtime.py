@@ -708,20 +708,25 @@ class DaemonRuntime:
             except RuntimeError as exc:
                 raise PairingSessionError("pairing_udp_unavailable", str(exc)) from exc
             if device_ip is not None:
-                step_deadline = self._clock() + interval
+                # Use a bounded step count rather than relying on `self._clock()`
+                # advancing across `asyncio.sleep`, so injected frozen clocks in tests
+                # still terminate deterministically.
+                step_seconds = 0.05
+                steps = max(1, int(interval / step_seconds) + (1 if interval % step_seconds > 1e-9 else 0))
                 found_target = False
-                while True:
+                for step_index in range(steps):
                     if any(
                         item.get("ip") == device_ip
                         for item in self.lan_discovery.list_devices(now=self._clock())
                     ):
                         found_target = True
                         break
-                    remaining = step_deadline - self._clock()
-                    if remaining <= 0:
-                        break
-                    await asyncio.sleep(min(0.05, remaining))
-                if found_target:
+                    remaining = interval - step_index * step_seconds
+                    await asyncio.sleep(min(step_seconds, max(0.0, remaining)))
+                if found_target or any(
+                    item.get("ip") == device_ip
+                    for item in self.lan_discovery.list_devices(now=self._clock())
+                ):
                     break
             else:
                 await asyncio.sleep(interval)
@@ -852,12 +857,12 @@ class DaemonRuntime:
         )
         try:
             self.pairing_udp.activate(peer_ip=probe_ip)
-        except Exception:
+        except Exception as initial_exc:
             try:
                 self.pairing_udp.activate()
-            except Exception:
+            except Exception as fallback_exc:
                 self.device_pairing.release()
-                raise
+                raise fallback_exc from initial_exc
         self._availability_suppressed_until = self._clock() + _REUNITE_SCAN_INTERVAL_SECONDS
         self._next_reunite_scan_at = self._availability_suppressed_until
         self.logs.record(

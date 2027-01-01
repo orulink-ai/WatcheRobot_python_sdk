@@ -3,6 +3,10 @@
 Kept dependency-free so frozen Daemon bundles across Windows/macOS/Linux
 never break on native crypto wheel mismatches, while remaining 100%
 bit-compatible with RFC 7748 and ESP32 C99 X25519.
+
+Security note: Python big-integer arithmetic is not constant-time; this module
+must ONLY be used for single-use ephemeral keypairs (as in watcher-lan-pairing/1.2
+`pair.confirm.*` handshakes) and never for long-term static private keys.
 """
 
 from __future__ import annotations

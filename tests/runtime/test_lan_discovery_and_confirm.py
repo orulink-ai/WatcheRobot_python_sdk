@@ -1228,3 +1228,45 @@ def test_discover_rest_returns_503_when_pairing_udp_not_running(tmp_path: Path) 
     resp = client.post("/daemon/devices/discover", json={"timeout_ms": 200})
     assert resp.status_code == 503
     assert resp.json()["error"] == "pairing_udp_unavailable"
+
+
+def test_discover_directed_ip_terminates_with_frozen_clock(tmp_path: Path) -> None:
+    """Directed device_ip discovery must terminate deterministically even under a frozen clock."""
+
+    async def scenario() -> None:
+        clock = FakeClock(700.0)
+        app_dir = tmp_path / "apps"
+        app_dir.mkdir()
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+
+        async def factory(interface: PairingUdpInterface, _port: int, handler: Any) -> FakeChannel:
+            return FakeChannel(interface, handler)
+
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app=None,
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+            device_bindings_store=DeviceBindingsStore(tmp_path / "state"),
+            managed_app_root=app_dir,
+            clock=clock,
+            pairing_interface_provider=lambda: (iface,),
+            pairing_channel_factory=factory,
+        )
+        await runtime.start()
+        try:
+            result = await asyncio.wait_for(
+                runtime.discover_devices(device_ip="192.168.1.99", timeout_seconds=0.12),
+                timeout=2.0,
+            )
+            assert result["discovered"] == []
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
