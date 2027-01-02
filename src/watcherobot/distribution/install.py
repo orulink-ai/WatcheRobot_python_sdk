@@ -97,6 +97,7 @@ class SystemApplicationEnvironmentRunner:
         for name in (
             "PYTHONHOME",
             "PYTHONPATH",
+            "UV_CACHE_DIR",
             "UV_PROJECT_ENVIRONMENT",
             "UV_PYTHON",
             "UV_PYTHON_INSTALL_DIR",
@@ -106,6 +107,7 @@ class SystemApplicationEnvironmentRunner:
         with tempfile.TemporaryDirectory(
             prefix="watcher-application-pycache-"
         ) as pycache_directory:
+            default_uv_cache = str(Path(pycache_directory) / "uv-cache")
             environment.update(
                 {
                     "PYTHONIOENCODING": "utf-8",
@@ -113,12 +115,16 @@ class SystemApplicationEnvironmentRunner:
                     "PYTHONPYCACHEPREFIX": pycache_directory,
                     "PYTHONNOUSERSITE": "1",
                     "PYTHONUTF8": "1",
+                    "UV_CACHE_DIR": default_uv_cache,
                     "UV_NO_SYSTEM_CONFIG": "1",
                     "UV_PYTHON_DOWNLOADS": "never",
                     "UV_PYTHON_PREFERENCE": "only-system",
                 }
             )
             environment.update(dict(command.environment))
+            uv_cache_dir = environment.get("UV_CACHE_DIR")
+            if uv_cache_dir:
+                Path(uv_cache_dir).mkdir(parents=True, exist_ok=True)
             # Parse only uv's plain, locale-independent summaries, never ANSI/TTY output.
             for attempt in range(_MAX_LOCAL_OPERATION_ATTEMPTS):
                 try:
@@ -276,6 +282,10 @@ class _StorePaths:
     def trash(self) -> Path:
         return self.root / "trash"
 
+    @property
+    def uv_cache(self) -> Path:
+        return self.root / "cache" / "uv"
+
     def app(self, application_id: str) -> Path:
         _require_application_id(application_id)
         return self.apps / application_id
@@ -342,6 +352,7 @@ def install_application(
             runtime=runtime,
             dependencies=dependencies,
             sdk_requirement=(snapshot.application.requires_watcherobot if snapshot.application.schema_version >= 3 else None),
+            uv_cache_dir=paths.uv_cache,
             runner=runner,
             events=events,
         )
@@ -817,13 +828,17 @@ def _create_environment(
     runtime: _RuntimeResources,
     dependencies: tuple[str, ...],
     sdk_requirement: str | None = None,
+    uv_cache_dir: Path | None = None,
     runner: ApplicationEnvironmentRunner,
     events: EventSink | None,
 ) -> tuple[dict[str, str], ...]:
     python = _environment_python(environment)
-    command_environment = (
+    command_environment_entries: list[tuple[str, str]] = [
         ("WATCHER_EXPECTED_SDK_VERSION", sdk_requirement or ('==' + runtime.watcherobot_version)),
-    )
+    ]
+    if uv_cache_dir is not None:
+        command_environment_entries.append(("UV_CACHE_DIR", str(uv_cache_dir)))
+    command_environment = tuple(command_environment_entries)
     commands = (
         ApplicationEnvironmentCommand(
             stage="creating_environment",

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import shutil
 import subprocess
 import tempfile
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import psutil
@@ -74,6 +76,11 @@ class ApplicationRuntimeManager:
         ),
         stop_timeout: float = 5.0,
         log_service: ApplicationLogService | None = None,
+        on_run_ended: Callable[
+            [str | None, ApplicationState, str],
+            Awaitable[None] | None,
+        ]
+        | None = None,
     ) -> None:
         self._application_dir = (
             Path(application_dir).resolve()
@@ -86,6 +93,7 @@ class ApplicationRuntimeManager:
         self._channel_loss_grace_timeout = channel_loss_grace_timeout
         self._stop_timeout = stop_timeout
         self._log_service = log_service
+        self._on_run_ended = on_run_ended
         self.registry = ApplicationSessionRegistry(current_app=current_app)
         self.bridge = LocalWebSocketApplicationBridge(
             registry=self.registry,
@@ -297,6 +305,12 @@ class ApplicationRuntimeManager:
             if self._process is None and self.registry.active_run is None:
                 return
             self._closing = True
+            self.last_state = ApplicationState.STOPPING
+            ended_app_id = (
+                self.registry.active_run.app_id
+                if self.registry.active_run is not None
+                else self.registry.current_app
+            )
             process = self._process
             monitor_task = self._monitor_task
             try:
@@ -337,6 +351,11 @@ class ApplicationRuntimeManager:
                 self.last_state = ApplicationState.ENDED
                 self._process = None
                 self._monitor_task = None
+                await self._notify_run_ended(
+                    app_id=ended_app_id,
+                    state=ApplicationState.ENDED,
+                    reason="application_stopped",
+                )
             finally:
                 self._remove_shutdown_signal()
                 self._closing = False
@@ -541,6 +560,11 @@ class ApplicationRuntimeManager:
             if self._closing or self._process is not process:
                 return
             self._closing = True
+            ended_app_id = (
+                self.registry.active_run.app_id
+                if self.registry.active_run is not None
+                else self.registry.current_app
+            )
             try:
                 await self._wait_for_log_tasks()
                 self.last_exit_code = return_code
@@ -555,6 +579,15 @@ class ApplicationRuntimeManager:
                 self.last_state = final_state
                 self._process = None
                 self._monitor_task = None
+                await self._notify_run_ended(
+                    app_id=ended_app_id,
+                    state=final_state,
+                    reason=(
+                        "application_exited"
+                        if final_state is ApplicationState.ENDED
+                        else "application_error"
+                    ),
+                )
             finally:
                 self._remove_shutdown_signal()
                 self._closing = False
@@ -564,6 +597,12 @@ class ApplicationRuntimeManager:
             if self._closing:
                 return
             self._closing = True
+            had_run = self._process is not None or self.registry.active_run is not None
+            ended_app_id = (
+                self.registry.active_run.app_id
+                if self.registry.active_run is not None
+                else self.registry.current_app
+            )
             process = self._process
             monitor_task = self._monitor_task
             try:
@@ -582,6 +621,12 @@ class ApplicationRuntimeManager:
                 self.last_state = ApplicationState.ERROR
                 self._process = None
                 self._monitor_task = None
+                if had_run:
+                    await self._notify_run_ended(
+                        app_id=ended_app_id,
+                        state=ApplicationState.ERROR,
+                        reason="application_error",
+                    )
             finally:
                 self._remove_shutdown_signal()
                 self._closing = False
@@ -589,6 +634,24 @@ class ApplicationRuntimeManager:
         current_task = asyncio.current_task()
         if monitor_task is not None and monitor_task is not current_task:
             await monitor_task
+
+    async def _notify_run_ended(
+        self,
+        *,
+        app_id: str | None,
+        state: ApplicationState,
+        reason: str,
+    ) -> None:
+        if self._on_run_ended is None:
+            return
+        try:
+            result = self._on_run_ended(app_id, state, reason)
+            if inspect.isawaitable(result):
+                await asyncio.wait_for(result, timeout=0.5)
+        except Exception:
+            # Device lifecycle notification is best-effort and must never
+            # block or break Application supervision transitions.
+            pass
 
     def _start_log_readers(
         self,

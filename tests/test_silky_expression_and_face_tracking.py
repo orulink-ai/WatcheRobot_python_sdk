@@ -588,6 +588,9 @@ def test_daemon_runtime_transparently_routes_new_ctrl_commands_and_keeps_mic_ins
                     await asyncio.wait_for(device.recv(), timeout=0.05)
 
             await runtime.stop_application()
+            ended_notice = json.loads(await asyncio.wait_for(device.recv(), timeout=1))
+            assert ended_notice["type"] == "sys.application.state"
+            assert ended_notice["data"]["state"] == "ended"
             for direct_frame in (mic_open, mic_close, alive_frame, dialogue_frame):
                 await desktop.send(direct_frame)
                 assert await asyncio.wait_for(device.recv(), timeout=1) == direct_frame
