@@ -106,8 +106,7 @@ def _bundle_digest_and_stamp(root: Path) -> tuple[str, str | None]:
     )
 
 
-setattr(bundle_digest, "_supports_single_pass_verification", True)
-setattr(bundle_digest, "_single_pass_digest_and_stamp", _bundle_digest_and_stamp)
+_DEFAULT_BUNDLE_DIGEST = bundle_digest
 
 
 def prepare_bundle(source: Path, repository: Path | None = None) -> Path:
@@ -119,13 +118,29 @@ def prepare_bundle(source: Path, repository: Path | None = None) -> Path:
     root = root.resolve()
     if root == source or root.is_relative_to(source):
         raise ValueError("Runtime repository must be outside its source")
+    single_pass = (
+        _bundle_digest_and_stamp if bundle_digest is _DEFAULT_BUNDLE_DIGEST else None
+    )
     with operation_lock(root):
         cache = _published_path(root / ".verification")
-        identity, _ = verified_digest(_published_path(source), cache, bundle_digest)
+        identity, _ = verified_digest(
+            _published_path(source),
+            cache,
+            bundle_digest,
+            single_pass=single_pass,
+        )
         target = root / identity
         published_target = _published_path(target)
         if published_target.exists():
-            if verified_digest(published_target, cache, bundle_digest)[0] != identity:
+            if (
+                verified_digest(
+                    published_target,
+                    cache,
+                    bundle_digest,
+                    single_pass=single_pass,
+                )[0]
+                != identity
+            ):
                 raise ValueError("Published Runtime integrity check failed")
             os.utime(published_target, None)
             return published_target
@@ -135,7 +150,9 @@ def prepare_bundle(source: Path, repository: Path | None = None) -> Path:
             _copy_bundle(source, staging)
             check_cancelled()
             staged_identity, staged_stamp = verify_staged_bundle(
-                published_staging, bundle_digest
+                published_staging,
+                bundle_digest,
+                single_pass=single_pass,
             )
             if staged_identity != identity:
                 raise ValueError("Staged Runtime integrity check failed")

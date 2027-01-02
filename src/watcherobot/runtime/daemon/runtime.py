@@ -29,6 +29,7 @@ from watcherobot.runtime.daemon.application.runtime import (
 from watcherobot.runtime.daemon.application.session import (
     ApplicationChannel,
     ApplicationRun,
+    ApplicationState,
 )
 from watcherobot.runtime.daemon.connections.registry import (
     ExternalClientRole,
@@ -161,6 +162,7 @@ class DaemonRuntime:
             current_app=current_app,
             application_launcher=application_launcher,
             log_service=self.application_logs,
+            on_run_ended=self._notify_device_application_ended,
         )
         self.router = RawFrameRouter(
             connection_registry,
@@ -1288,6 +1290,33 @@ class DaemonRuntime:
             f"(request_id={message.pair_request_id}, reason={message.reason})"
         )
         await self._publish_device_state(self.device_pairing.snapshot())
+
+    async def _notify_device_application_ended(
+        self,
+        app_id: str | None,
+        state: ApplicationState,
+        reason: str,
+    ) -> None:
+        if state not in {ApplicationState.ENDED, ApplicationState.ERROR}:
+            return
+        payload: dict[str, object] = {
+            "type": "sys.application.state",
+            "code": 0,
+            "data": {
+                "state": state.value,
+                "app_id": app_id,
+                "reason": reason,
+            },
+        }
+        delivered = await self.connection_registry.send_to_role(
+            ExternalClientRole.DEVICE,
+            json.dumps(payload, separators=(",", ":")),
+        )
+        if delivered > 0:
+            self.logs.record(
+                "Notified device of Application end "
+                f"(app_id={app_id}, state={state.value}, reason={reason})"
+            )
 
     async def _publish_device_state(
         self,

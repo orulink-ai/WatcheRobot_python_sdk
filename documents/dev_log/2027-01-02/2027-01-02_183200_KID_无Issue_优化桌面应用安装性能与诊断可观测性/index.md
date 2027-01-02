@@ -5,14 +5,14 @@
 - 创建时间及时区：2027-01-02 18:32:00 +08:00
 - 建档作者：KID
 - 参与者：KID、Antigravity
-- 最后更新时间：2027-01-02 19:21:00 +08:00
+- 最后更新时间：2027-01-02 21:05:00 +08:00
 - 关联 Issue / 需求：无Issue（用户现场排查 Windows 安装 `com.orulink.expression_lab` 耗时约 86–95s 并要求同步优化 macOS）
-- 相关分支：`perf/app-install-speed-20270102`（基于 `main` `93eef30`，隔离工作树 `.worktrees/app-install-perf-sdk`）
+- 相关分支：`perf/app-install-speed-20270102`（基于 `main` `93eef30`，并已合入最新 `origin/main` `61e97fd` PR #207，隔离工作树 `.worktrees/app-install-perf-sdk`）
 - 关联 PR：https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/206
-- 涉及模块：`src/watcherobot/runtime/bundle_verification.py`、`src/watcherobot/runtime/repository.py`、`src/watcherobot/distribution/install.py`、`pyproject.toml`、`tests/test_release.py`、`docs/shared-runtime.zh-CN.md`
+- 涉及模块：`src/watcherobot/runtime/bundle_verification.py`、`src/watcherobot/runtime/repository.py`、`src/watcherobot/runtime/frozen_entry.py`、`src/watcherobot/distribution/install.py`、`pyproject.toml`、`tests/test_release.py`、`docs/shared-runtime.zh-CN.md`、`CHANGELOG.md`
 - 类型：性能优化 / 重构
-- 任务状态：已完成（双仓本地 CI、代码审查修复与 Linux POSIX 回归均通过，准备合并 PR #206）
-- 交付状态：代码审查二次加固完成，准备推送并合并至 `main`
+- 任务状态：已通过本地 CI（已逐项落地 Codex 与陆骁审查意见并合入最新 `main`，已推送触发远端 Linux CI 与复审）
+- 交付状态：已推送至 PR #206，等待远端复审与 Linux POSIX 用例确认后合并至 `main`
 
 ## 背景与目标
 
@@ -89,6 +89,15 @@
 - Windows 本机无法直接执行 POSIX 权限位（`0o111`）和 macOS 真机安装测试（4 项 POSIX 单测在 Windows 按预期跳过）；已在代码中完整保留非 Windows 分支逻辑，待 macOS CI 或 macOS 本机补验。
 
 ## 变更记录
+
+### 2027-01-02 21:05:00 +08:00｜KID / Antigravity
+- 本次改动：合入最新 `origin/main`（PR #207 `UV_CACHE_DIR` 隔离），并逐项落实 Codex 与陆骁对 PR #206 的全部审查意见：
+  1. 修复 Codex P1：`test_single_pass_digest_respects_platform_flag_and_stale_receipt_refresh` 隔离 `_windows_extended_path` 避免 Linux/macOS CI 为 POSIX 路径拼接 `\\?\` 前缀。
+  2. 修复 Codex P2（TOCTOU）+ 陆骁架构 #1 / 损伤 #1 / 产品 #1：删除重复的 `_bind_published_runtime`，抽出共用 `_parse_runtime_manifest` 在复制前校验清单与资源存在性，发布后直接对不可变 `published` 目录执行一次 `_load_runtime(published)`，彻底消除源目录到发布目录间的 TOCTOU 窗口、恢复单段连续进度并保持错误码与 `OSError` 重试语义一致。
+  3. 修复 Codex P2（URL 解析异常）：`_validated_https_index_url` 捕获 `urlsplit` 的 `ValueError`（如非法 IPv6 方括号 `https://[::1/simple/`）并安全回退 `None`。
+  4. 修复陆骁架构 #2 与损伤 #2：移除 `setattr` 隐式单遍协议，改为 `digest_and_stamp` / `verify_staged_bundle` / `verified_digest` 的显式 `single_pass` 参数，并在文档字符串及 `shared-runtime.zh-CN.md` 明示同 fd 字节流 + 元数据前后守卫与国内镜像供应链权衡。
+  5. 修复陆骁产品 #3、规范 #2/#3/#4：更新 `frozen_entry.py` 缺失 `esptool` 提示指向 `watcherobot[maintenance]`、登记 `CHANGELOG.md`、收紧 `test_esptool_*` 精确约束一致断言，并补充带 `EventSink`（`run_dependency_install` 生产路径）的失败/超时/`OSError` 回退测试。
+- 验证结果：本轮本地 CI 全绿：17 组核心 pytest（含 PR #207 新增缓存隔离与生命周期用例、本次新增 TOCTOU / 非法 IPv6 / `EventSink` 回退 / 精确 `esptool` 约束断言）**306 passed, 4 skipped (POSIX-only), 0 failed**；`examples/expression_lab/tests` **30 passed**；`mypy --no-incremental src/watcherobot` 149 源文件 **0 错误**；`node --test tests/js/*.mjs` **224 passed, 1 skipped**；`python -m build` 成功构建 `watcherobot-0.1.24.tar.gz` 与 `watcherobot-0.1.24-py3-none-any.whl`；`git diff --check` **0 错误**。
 
 ### 2027-01-02 19:21:00 +08:00｜KID / Antigravity
 - 本次改动：合并前逐行代码审查修复 6 项边界隐患（`bundle_digest` 透传 `_running_on_windows` 与 Windows 扩展路径至单遍校验；`include_stamp=False` 跳过冗余逐文件 SHA-256 与 Win32 句柄读取；非软链重解析点容错不中断 `compute_bundle_digest`；`verified_digest` 陈旧回执改走 `digest_and_stamp`；`tree_stamp` 取消时立即 `cancel_futures=True`；`WATCHER_PIP_INDEX_URL` 拒绝 query/fragment），补充对应回归测试。

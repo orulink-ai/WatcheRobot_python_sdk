@@ -12,6 +12,7 @@ class ApplicationState(str, Enum):
     NOT_RUNNING = "not_running"
     STARTING = "starting"
     RUNNING = "running"
+    STOPPING = "stopping"
     ENDED = "ended"
     ERROR = "error"
 

@@ -418,22 +418,26 @@ def compute_bundle_digest_and_stamp(
 
 
 def digest_and_stamp(
-    root: Path, compute: Callable[[Path], str] | None = None
+    root: Path,
+    compute: Callable[[Path], str] | None = None,
+    *,
+    single_pass: Callable[[Path], tuple[str, str | None]] | None = None,
 ) -> tuple[str, str | None]:
-    """Compute bundle identity and content stamp in a single pass when possible."""
-    single_pass: Callable[[Path], tuple[str, str | None]] | None = None
-    if compute is None:
-        single_pass = compute_bundle_digest_and_stamp
-    else:
-        bound = getattr(compute, "_single_pass_digest_and_stamp", None)
-        if callable(bound):
-            single_pass = bound
-        elif getattr(compute, "_supports_single_pass_verification", False):
-            single_pass = compute_bundle_digest_and_stamp
+    """Compute bundle identity and content stamp in a single pass when possible.
 
-    if single_pass is not None and tree_stamp is _DEFAULT_TREE_STAMP:
+    When single_pass is provided (or compute is omitted) and tree_stamp has not
+    been overridden, bundle digest and content stamp are computed from the exact
+    same open file-descriptor byte stream (guarded by fstat dev/ino, exact byte
+    length, and pre/post metadata snapshots). Any post-read edit with colliding
+    metadata still fails the next tree_stamp content lookup, preserving the
+    content-bound receipt guarantee.
+    """
+    active_single_pass = (
+        compute_bundle_digest_and_stamp if compute is None else single_pass
+    )
+    if active_single_pass is not None and tree_stamp is _DEFAULT_TREE_STAMP:
         meta_before = _metadata_only_stamp(root)
-        identity, stamp = single_pass(root)
+        identity, stamp = active_single_pass(root)
         meta_after = _metadata_only_stamp(root) if meta_before is not None else None
         if meta_before is not None and meta_after != meta_before:
             raise ValueError("Runtime bundle changed during verification")
@@ -449,10 +453,13 @@ def digest_and_stamp(
 
 
 def verify_staged_bundle(
-    root: Path, compute: Callable[[Path], str]
+    root: Path,
+    compute: Callable[[Path], str],
+    *,
+    single_pass: Callable[[Path], tuple[str, str | None]] | None = None,
 ) -> tuple[str, str | None]:
     """Verify a newly staged bundle once without reading or writing staging receipts."""
-    return digest_and_stamp(root, compute)
+    return digest_and_stamp(root, compute, single_pass=single_pass)
 
 
 def _receipt_path(root: Path, cache: Path) -> Path:
@@ -498,7 +505,11 @@ def remember(root: Path, cache: Path, identity: str, stamp: str | None) -> None:
 
 
 def verified_digest(
-    root: Path, cache: Path, compute: Callable[[Path], str]
+    root: Path,
+    cache: Path,
+    compute: Callable[[Path], str],
+    *,
+    single_pass: Callable[[Path], tuple[str, str | None]] | None = None,
 ) -> tuple[str, str | None]:
     cached = _read_receipt(root, cache)
     if cached is not None:
@@ -506,12 +517,12 @@ def verified_digest(
         before = tree_stamp(root)
         if before is not None and before == expected_stamp:
             return expected_digest, before
-        identity, after = digest_and_stamp(root, compute)
+        identity, after = digest_and_stamp(root, compute, single_pass=single_pass)
         if before is not None and after != before:
             raise ValueError("Runtime bundle changed during verification")
         remember(root, cache, identity, after)
         return identity, after
 
-    identity, stamp = digest_and_stamp(root, compute)
+    identity, stamp = digest_and_stamp(root, compute, single_pass=single_pass)
     remember(root, cache, identity, stamp)
     return identity, stamp

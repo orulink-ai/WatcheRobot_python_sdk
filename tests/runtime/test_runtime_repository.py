@@ -355,7 +355,7 @@ def test_first_publication_reads_source_and_staging_once_without_orphan_receipt(
 
 
 def test_parallel_bundle_digest_matches_canonical_sha256(tmp_path: Path) -> None:
-    from watcherobot.runtime import bundle_verification
+    from watcherobot.runtime import bundle_verification, repository
 
     root = tmp_path / "bundle"
     (root / "nested").mkdir(parents=True)
@@ -367,7 +367,9 @@ def test_parallel_bundle_digest_matches_canonical_sha256(tmp_path: Path) -> None
     for rel, payload in files.items():
         (root / rel).write_bytes(payload)
 
-    digest, stamp = bundle_verification.digest_and_stamp(root, bundle_digest)
+    digest, stamp = bundle_verification.digest_and_stamp(
+        root, bundle_digest, single_pass=repository._bundle_digest_and_stamp
+    )
     assert digest == bundle_digest(root)
     assert stamp == bundle_verification.tree_stamp(root)
 
@@ -382,10 +384,14 @@ def test_single_pass_digest_respects_platform_flag_and_stale_receipt_refresh(
     for idx in range(5):
         (source / f"file_{idx}.bin").write_bytes(f"payload-{idx}".encode())
 
-    # Monkeypatching repository._running_on_windows must propagate into single-pass digest.
+    # Isolate executable-bit hashing toggle from OS path-prefix conversion so Linux/macOS CI
+    # does not prepend \\?\ onto POSIX paths when testing running_on_windows=True.
+    monkeypatch.setattr(repository, "_windows_extended_path", lambda path: path)
     for fake_windows in (True, False):
         monkeypatch.setattr(repository, "_running_on_windows", lambda v=fake_windows: v)
-        single_digest, _ = bundle_verification.digest_and_stamp(source, bundle_digest)
+        single_digest, _ = bundle_verification.digest_and_stamp(
+            source, bundle_digest, single_pass=repository._bundle_digest_and_stamp
+        )
         assert single_digest == bundle_digest(source)
 
     monkeypatch.undo()

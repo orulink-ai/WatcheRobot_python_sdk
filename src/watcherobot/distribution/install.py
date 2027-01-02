@@ -106,6 +106,7 @@ class SystemApplicationEnvironmentRunner:
         for name in (
             "PYTHONHOME",
             "PYTHONPATH",
+            "UV_CACHE_DIR",
             "UV_PROJECT_ENVIRONMENT",
             "UV_PYTHON",
             "UV_PYTHON_INSTALL_DIR",
@@ -115,6 +116,7 @@ class SystemApplicationEnvironmentRunner:
         with tempfile.TemporaryDirectory(
             prefix="watcher-application-pycache-"
         ) as pycache_directory:
+            default_uv_cache = str(Path(pycache_directory) / "uv-cache")
             environment.update(
                 {
                     "PYTHONIOENCODING": "utf-8",
@@ -122,12 +124,16 @@ class SystemApplicationEnvironmentRunner:
                     "PYTHONPYCACHEPREFIX": pycache_directory,
                     "PYTHONNOUSERSITE": "1",
                     "PYTHONUTF8": "1",
+                    "UV_CACHE_DIR": default_uv_cache,
                     "UV_NO_SYSTEM_CONFIG": "1",
                     "UV_PYTHON_DOWNLOADS": "never",
                     "UV_PYTHON_PREFERENCE": "only-system",
                 }
             )
             environment.update(dict(command.environment))
+            uv_cache_dir = environment.get("UV_CACHE_DIR")
+            if uv_cache_dir:
+                Path(uv_cache_dir).mkdir(parents=True, exist_ok=True)
             # Parse only uv's plain, locale-independent summaries, never ANSI/TTY output.
             attempt_arguments: tuple[tuple[str, ...], ...] = (
                 (command.arguments, *command.fallback_arguments)
@@ -294,6 +300,10 @@ class _StorePaths:
     def trash(self) -> Path:
         return self.root / "trash"
 
+    @property
+    def uv_cache(self) -> Path:
+        return self.root / "cache" / "uv"
+
     def app(self, application_id: str) -> Path:
         _require_application_id(application_id)
         return self.apps / application_id
@@ -361,6 +371,7 @@ def install_application(
             dependencies=dependencies,
             provider=provider,
             sdk_requirement=(snapshot.application.requires_watcherobot if snapshot.application.schema_version >= 3 else None),
+            uv_cache_dir=paths.uv_cache,
             runner=runner,
             events=events,
         )
@@ -640,28 +651,20 @@ def _prepare_runtime(
 ) -> _RuntimeResources:
     from watcherobot.runtime.repository import prepare_bundle
 
-    last_total = 1
+    # Validate source manifest schema and required resource paths before copying.
+    resolved_source, _, _, _, _, _ = _parse_runtime_manifest(source_root)
 
-    def report_source(completed: int, total: int) -> None:
-        nonlocal last_total
-        last_total = max(1, total)
+    def report_published(completed: int, total: int) -> None:
         if events is not None:
             events.emit(ProgressEvent("preparing_runtime", "Verifying locked Application Runtime", {
                 "stage_completed": completed,
-                "stage_total": 2 * last_total,
+                "stage_total": max(1, total),
             }))
 
-    source = _load_runtime(source_root, on_progress=report_source if events else None)
     for attempt in range(_MAX_LOCAL_OPERATION_ATTEMPTS):
         try:
-            published = prepare_bundle(source.root, paths.runtime.parent / "runtimes")
-            bound = _bind_published_runtime(published, source)
-            if events is not None:
-                events.emit(ProgressEvent("preparing_runtime", "Verifying locked Application Runtime", {
-                    "stage_completed": 2 * last_total,
-                    "stage_total": 2 * last_total,
-                }))
-            return bound
+            published = prepare_bundle(resolved_source, paths.runtime.parent / "runtimes")
+            return _load_runtime(published, on_progress=report_published if events else None)
         except ApplicationInstallError:
             raise
         except (OSError, ValueError) as exc:
@@ -675,77 +678,9 @@ def _prepare_runtime(
     raise AssertionError("unreachable")
 
 
-def _bind_published_runtime(
-    published_root: Path, verified_source: _RuntimeResources
-) -> _RuntimeResources:
-    """Rebind verified Runtime paths onto the published directory without rehashing the tree.
-
-    prepare_bundle() already proved published_root is byte-for-byte identical to
-    verified_source.root via canonical bundle_digest.
-    """
-    root = Path(published_root)
-    try:
-        if root.is_symlink() or not root.is_dir():
-            raise OSError("Published Application Runtime root is unavailable")
-        root = root.resolve()
-        source_manifest_bytes = (verified_source.root / _RUNTIME_MANIFEST).read_bytes()
-        published_manifest_path = root / _RUNTIME_MANIFEST
-        if published_manifest_path.is_symlink() or not published_manifest_path.is_file():
-            raise OSError("Published Application Runtime manifest is missing")
-        published_manifest_bytes = published_manifest_path.read_bytes()
-        if published_manifest_bytes != source_manifest_bytes:
-            raise ValueError("Published Application Runtime manifest mismatch")
-        manifest = json.loads(published_manifest_bytes.decode("utf-8"))
-        _require_runtime_identity(manifest)
-        python_root = _manifest_path(root, manifest["python"]["root"], "Python Runtime")
-        python = _manifest_path(root, manifest["python"]["executable"], "Python executable")
-        uv = _manifest_path(root, manifest["uv"]["executable"], "uv executable")
-        wheel = _manifest_path(root, manifest["watcherobot"]["wheel"], "watcherobot wheel")
-        if not python.is_relative_to(python_root):
-            raise ValueError("Python executable escapes its Runtime root")
-    except (
-        OSError,
-        RuntimeError,
-        UnicodeError,
-        ValueError,
-        KeyError,
-        TypeError,
-        json.JSONDecodeError,
-    ) as exc:
-        raise ApplicationInstallError(
-            ErrorCode.INTERNAL_ERROR,
-            "Unable to prepare immutable Application Runtime",
-        ) from exc
-
-    if (
-        python_root.is_symlink()
-        or not python_root.is_dir()
-        or python.is_symlink()
-        or not python.is_file()
-        or uv.is_symlink()
-        or not uv.is_file()
-        or wheel.is_symlink()
-        or not wheel.is_file()
-    ):
-        raise ApplicationInstallError(
-            ErrorCode.RUNTIME_RESOURCES_MISSING,
-            "Application Runtime resources are missing",
-        )
-
-    return _RuntimeResources(
-        root=root,
-        runtime_id=verified_source.runtime_id,
-        python_executable=python,
-        uv_executable=uv,
-        watcherobot_wheel=wheel,
-        watcherobot_version=verified_source.watcherobot_version,
-        watcherobot_sdk_commit=verified_source.watcherobot_sdk_commit,
-    )
-
-
-def _load_runtime(
-    runtime_root: Path, *, on_progress: Callable[[int, int], None] | None = None,
-) -> _RuntimeResources:
+def _parse_runtime_manifest(
+    runtime_root: Path,
+) -> tuple[Path, dict[str, object], Path, Path, Path, Path]:
     root = Path(runtime_root)
     try:
         if root.is_symlink() or not root.is_dir():
@@ -812,9 +747,28 @@ def _load_runtime(
             ErrorCode.RUNTIME_RESOURCES_MISSING,
             "Application Runtime resources are missing",
         )
+    return root, manifest, python_root, python, uv, wheel
+
+
+def _load_runtime(
+    runtime_root: Path, *, on_progress: Callable[[int, int], None] | None = None,
+) -> _RuntimeResources:
+    root, manifest, python_root, python, uv, wheel = _parse_runtime_manifest(runtime_root)
+    python_manifest = manifest["python"]
+    uv_manifest = manifest["uv"]
+    watcherobot_manifest = manifest["watcherobot"]
+    assert isinstance(python_manifest, dict)
+    assert isinstance(uv_manifest, dict)
+    assert isinstance(watcherobot_manifest, dict)
+    runtime_id = manifest["runtime_id"]
+    assert isinstance(runtime_id, str)
+    watcherobot_version = watcherobot_manifest["version"]
+    watcherobot_sdk_commit = watcherobot_manifest["sdk_commit"]
+    assert isinstance(watcherobot_version, str)
+    assert isinstance(watcherobot_sdk_commit, str)
 
     try:
-        if _runtime_tree_sha256(python_root, on_progress=on_progress) != manifest["python"]["tree_sha256"]:
+        if _runtime_tree_sha256(python_root, on_progress=on_progress) != python_manifest["tree_sha256"]:
             raise ApplicationInstallError(
                 ErrorCode.RUNTIME_PYTHON_INTEGRITY_FAILED,
                 "Application Runtime Python integrity verification failed",
@@ -826,7 +780,7 @@ def _load_runtime(
         ) from exc
 
     try:
-        if _sha256(uv) != manifest["uv"]["sha256"]:
+        if _sha256(uv) != uv_manifest["sha256"]:
             raise ApplicationInstallError(
                 ErrorCode.RUNTIME_UV_INTEGRITY_FAILED,
                 "Application Runtime uv integrity verification failed",
@@ -838,7 +792,7 @@ def _load_runtime(
         ) from exc
 
     try:
-        if _sha256(wheel) != manifest["watcherobot"]["sha256"]:
+        if _sha256(wheel) != watcherobot_manifest["sha256"]:
             raise ApplicationInstallError(
                 ErrorCode.RUNTIME_SDK_WHEEL_INTEGRITY_FAILED,
                 "Application Runtime SDK wheel integrity verification failed",
@@ -851,12 +805,12 @@ def _load_runtime(
 
     return _RuntimeResources(
         root=root,
-        runtime_id=manifest["runtime_id"],
+        runtime_id=runtime_id,
         python_executable=python,
         uv_executable=uv,
         watcherobot_wheel=wheel,
-        watcherobot_version=manifest["watcherobot"]["version"],
-        watcherobot_sdk_commit=manifest["watcherobot"]["sdk_commit"],
+        watcherobot_version=watcherobot_version,
+        watcherobot_sdk_commit=watcherobot_sdk_commit,
     )
 
 
@@ -913,7 +867,10 @@ def _validated_https_index_url(raw: str | None) -> str | None:
     candidate = raw.strip()
     if not candidate or any(ch.isspace() or ord(ch) < 32 for ch in candidate):
         return None
-    parsed = urlsplit(candidate)
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return None
     if (
         parsed.scheme != "https"
         or not parsed.hostname
@@ -943,13 +900,17 @@ def _create_environment(
     dependencies: tuple[str, ...],
     provider: str = "huggingface",
     sdk_requirement: str | None = None,
+    uv_cache_dir: Path | None = None,
     runner: ApplicationEnvironmentRunner,
     events: EventSink | None,
 ) -> tuple[dict[str, str], ...]:
     python = _environment_python(environment)
-    command_environment = (
+    command_environment_entries: list[tuple[str, str]] = [
         ("WATCHER_EXPECTED_SDK_VERSION", sdk_requirement or ('==' + runtime.watcherobot_version)),
-    )
+    ]
+    if uv_cache_dir is not None:
+        command_environment_entries.append(("UV_CACHE_DIR", str(uv_cache_dir)))
+    command_environment = tuple(command_environment_entries)
     official_install_args = (
         "--no-config",
         "--no-python-downloads",

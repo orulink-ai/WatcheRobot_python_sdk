@@ -505,6 +505,12 @@ def test_active_application_owns_routing_then_desktop_control_recovers(
 
             await runtime.stop_application()
             assert runtime.application.process_id is None
+            ended_notice = json.loads(
+                await asyncio.wait_for(replacement_device.recv(), timeout=1)
+            )
+            assert ended_notice["type"] == "sys.application.state"
+            assert ended_notice["data"]["state"] == "ended"
+            assert ended_notice["data"]["app_id"] == "test_app"
 
             direct_payload = '{"type":"ctrl.direct","data":{}}'
             await desktop.send(direct_payload)
@@ -778,6 +784,129 @@ asyncio.run(main())
             await device.close()
             if reconnected_device is not None:
                 await reconnected_device.close()
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_stopping_application_notifies_connected_device_and_keeps_desktop_transparent(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        app_dir = tmp_path / "application"
+        _write_relay_application(app_dir)
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app="test_app",
+            managed_app_root=Path(sys.executable).parent,
+            external_host="127.0.0.1",
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+        )
+        _select_python_application(runtime, app_dir)
+        await runtime.start()
+        device = await _connect_as(runtime, "hardware")
+        desktop = await _connect_as(runtime, "desktop")
+
+        try:
+            await runtime.start_application()
+            await runtime.stop_application()
+
+            notice = json.loads(await asyncio.wait_for(device.recv(), timeout=1))
+            assert notice == {
+                "type": "sys.application.state",
+                "code": 0,
+                "data": {
+                    "state": "ended",
+                    "app_id": "test_app",
+                    "reason": "application_stopped",
+                },
+            }
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(desktop.recv(), timeout=0.05)
+
+            # Stopping again while idle must not emit duplicate notifications.
+            await runtime.stop_application()
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(device.recv(), timeout=0.05)
+
+            direct_payload = '{"type":"ctrl.direct","data":{}}'
+            await desktop.send(direct_payload)
+            assert await asyncio.wait_for(device.recv(), timeout=1) == direct_payload
+        finally:
+            await desktop.close()
+            await device.close()
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_exiting_application_notifies_connected_device_on_clean_and_error_exit(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        app_dir = tmp_path / "application"
+        _write_exiting_application(app_dir)
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app="test_app",
+            managed_app_root=Path(sys.executable).parent,
+            external_host="127.0.0.1",
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+        )
+        _select_python_application(runtime, app_dir)
+        await runtime.start()
+        device = await _connect_as(runtime, "hardware")
+
+        try:
+            await runtime.start_application()
+            clean_notice = json.loads(await asyncio.wait_for(device.recv(), timeout=2))
+            assert clean_notice == {
+                "type": "sys.application.state",
+                "code": 0,
+                "data": {
+                    "state": "ended",
+                    "app_id": "test_app",
+                    "reason": "application_exited",
+                },
+            }
+
+            app_dir.joinpath("app.py").write_text(
+                """
+import asyncio
+import os
+import sys
+from websockets.asyncio.client import connect
+
+async def main():
+    async with (
+        connect(os.environ["WATCHER_APP_DESKTOP_WS_URL"]),
+        connect(os.environ["WATCHER_APP_DEVICE_WS_URL"]),
+    ):
+        await asyncio.sleep(0.1)
+        sys.exit(2)
+
+asyncio.run(main())
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            await runtime.start_application()
+            error_notice = json.loads(await asyncio.wait_for(device.recv(), timeout=2))
+            assert error_notice == {
+                "type": "sys.application.state",
+                "code": 0,
+                "data": {
+                    "state": "error",
+                    "app_id": "test_app",
+                    "reason": "application_error",
+                },
+            }
+        finally:
+            await device.close()
             await runtime.stop()
 
     asyncio.run(scenario())
