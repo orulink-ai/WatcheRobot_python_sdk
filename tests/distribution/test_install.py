@@ -731,3 +731,177 @@ def test_runtime_verification_reports_bytes_without_changing_digest(tmp_path):
     assert reports[0] == (0, 8)
     assert reports[-1] == (8, 8)
     assert [done for done, _ in reports] == sorted(done for done, _ in reports)
+
+
+def test_prepare_runtime_does_not_rehash_published_tree_after_publication(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "published-source"
+    _write_source(source)
+    runtime = tmp_path / "runtime-source"
+    _write_runtime(runtime)
+    original_tree_hash = install_module._runtime_tree_sha256
+    tree_hash_calls: list[Path] = []
+
+    def tracking_tree_hash(root: Path, **kwargs) -> str:
+        tree_hash_calls.append(root)
+        return original_tree_hash(root, **kwargs)
+
+    monkeypatch.setattr(install_module, "_runtime_tree_sha256", tracking_tree_hash)
+
+    installed = install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "application-store",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=FakeEnvironmentRunner(),
+    )
+
+    assert installed.application_id == "com.example.demo"
+    # _prepare_runtime already validated source and prepare_bundle proved published == source.
+    assert len(tree_hash_calls) == 1
+
+
+def test_gitee_provider_uses_cn_mirror_with_official_pypi_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("WATCHER_PIP_INDEX_URL", raising=False)
+    source = tmp_path / "published-source"
+    _write_source(source)
+    runtime = tmp_path / "runtime-source"
+    _write_runtime(runtime)
+    runner = FakeEnvironmentRunner()
+
+    install_application(
+        provider="gitee",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "application-store-cn",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=runner,
+    )
+
+    install_cmd = next(
+        cmd for cmd in runner.commands if cmd.stage == "installing_dependencies"
+    )
+    assert "--default-index" in install_cmd.arguments
+    idx = install_cmd.arguments.index("--default-index")
+    assert install_cmd.arguments[idx + 1] == install_module.CN_PYPI_MIRROR_INDEX_URL
+    assert len(install_cmd.fallback_arguments) == 1
+    assert "--default-index" not in install_cmd.fallback_arguments[0]
+
+    # Global provider keeps official PyPI directly without CN mirror.
+    global_runner = FakeEnvironmentRunner()
+    install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "application-store-global",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=global_runner,
+    )
+    global_cmd = next(
+        cmd for cmd in global_runner.commands if cmd.stage == "installing_dependencies"
+    )
+    assert "--default-index" not in global_cmd.arguments
+    assert global_cmd.fallback_arguments == ()
+
+
+def test_environment_runner_switches_to_fallback_arguments_after_primary_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    invocations: list[list[str]] = []
+
+    def fake_run(args, *a, **kwargs):
+        invocations.append(list(args))
+        return SimpleNamespace(
+            returncode=1 if len(invocations) == 1 else 0,
+            stdout=b"",
+            stderr=b"mirror unavailable" if len(invocations) == 1 else b"",
+        )
+
+    monkeypatch.setattr(install_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(install_module.time, "sleep", lambda _: None)
+    command = ApplicationEnvironmentCommand(
+        stage="installing_dependencies",
+        executable=tmp_path / "uv.exe",
+        arguments=("--no-config", "pip", "install", "--default-index", "https://mirrors.aliyun.com/pypi/simple/", "requests"),
+        current_dir=tmp_path,
+        environment_root=tmp_path / ".venv",
+        fallback_arguments=(("--no-config", "pip", "install", "requests"),),
+    )
+
+    output = SystemApplicationEnvironmentRunner().run(command)
+
+    assert output == ApplicationEnvironmentOutput()
+    assert len(invocations) == 2
+    assert "--default-index" in invocations[0]
+    assert "--default-index" not in invocations[1]
+
+
+def test_custom_pip_index_override_validates_https_without_credentials(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "published-source"
+    _write_source(source)
+    runtime = tmp_path / "runtime-source"
+    _write_runtime(runtime)
+
+    monkeypatch.setenv("WATCHER_PIP_INDEX_URL", "https://mirror.example.com/simple/")
+    runner = FakeEnvironmentRunner()
+    install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "store-custom",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=runner,
+    )
+    cmd = next(c for c in runner.commands if c.stage == "installing_dependencies")
+    idx = cmd.arguments.index("--default-index")
+    assert cmd.arguments[idx + 1] == "https://mirror.example.com/simple/"
+    assert len(cmd.fallback_arguments) == 1
+    assert "--default-index" not in cmd.fallback_arguments[0]
+
+    # Non-HTTPS or credential-bearing override must be ignored safely.
+    for unsafe in ("http://insecure.example/simple/", "https://user:pass@mirror.example/simple/"):
+        monkeypatch.setenv("WATCHER_PIP_INDEX_URL", unsafe)
+        safe_runner = FakeEnvironmentRunner()
+        install_application(
+            provider="huggingface",
+            repo_id=SPACE_ID,
+            commit=COMMIT,
+            store_root=tmp_path / f"store-unsafe-{abs(hash(unsafe))}",
+            runtime_root=runtime,
+            hub=FakeHub(source),
+            environment_runner=safe_runner,
+        )
+        safe_cmd = next(c for c in safe_runner.commands if c.stage == "installing_dependencies")
+        assert "--default-index" not in safe_cmd.arguments
+
+
+def test_esptool_is_optional_maintenance_dependency_not_core_dependency() -> None:
+    import sys
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    core_deps = [dep.lower() for dep in data["project"]["dependencies"]]
+    optional_deps = data["project"]["optional-dependencies"]
+    maintenance_deps = [dep.lower() for dep in optional_deps.get("maintenance", [])]
+    test_deps = [dep.lower() for dep in optional_deps.get("test", [])]
+
+    assert not any(dep.startswith("esptool") for dep in core_deps)
+    assert any(dep.startswith("esptool") for dep in maintenance_deps)
+    assert any(
+        dep.startswith("esptool") or "maintenance" in dep for dep in test_deps
+    )

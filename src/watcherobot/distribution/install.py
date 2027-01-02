@@ -7,6 +7,7 @@ isolated environment creation, install records, inventory, and removal.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from watcherobot.runtime.cleanup import reference_lock, store_operation
 from watcherobot.runtime.daemon.application.manifest import ApplicationManifestError, parse_application_manifest
@@ -46,6 +48,12 @@ _MAX_LOCAL_OPERATION_ATTEMPTS = 2
 _LOCAL_OPERATION_RETRY_DELAY_SECONDS = 0.25
 _APPLICATION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _RUNTIME_SCHEMA_VERSION = 1
+_TREE_HASH_CHUNK_BYTES = 1024 * 1024
+_TREE_HASH_PARALLEL_THRESHOLD = 4
+_TREE_HASH_PREFETCH_MAX_FILE_BYTES = 512 * 1024
+_TREE_HASH_PREFETCH_BATCH_BYTES = 8 * 1024 * 1024
+_TREE_HASH_PREFETCH_BATCH_FILES = 32
+CN_PYPI_MIRROR_INDEX_URL = "https://mirrors.aliyun.com/pypi/simple/"
 
 
 class ApplicationInstallError(RuntimeError):
@@ -66,6 +74,7 @@ class ApplicationEnvironmentCommand:
     current_dir: Path
     environment_root: Path
     environment: tuple[tuple[str, str], ...] = ()
+    fallback_arguments: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,19 +129,25 @@ class SystemApplicationEnvironmentRunner:
             )
             environment.update(dict(command.environment))
             # Parse only uv's plain, locale-independent summaries, never ANSI/TTY output.
-            for attempt in range(_MAX_LOCAL_OPERATION_ATTEMPTS):
+            attempt_arguments: tuple[tuple[str, ...], ...] = (
+                (command.arguments, *command.fallback_arguments)
+                if command.fallback_arguments
+                else tuple(command.arguments for _ in range(_MAX_LOCAL_OPERATION_ATTEMPTS))
+            )
+            total_attempts = len(attempt_arguments)
+            for attempt, active_arguments in enumerate(attempt_arguments):
                 try:
                     if command.stage == "installing_dependencies" and self.events is not None:
                         from .dependency_progress import run_dependency_install
 
                         completed = run_dependency_install(
-                            [str(command.executable), "--color", "never", *command.arguments],
+                            [str(command.executable), "--color", "never", *active_arguments],
                             cwd=command.current_dir, env=environment, events=self.events,
                             max_output_bytes=_MAX_OUTPUT_BYTES,
                         )
                     else:
                         completed = subprocess.run(
-                            [str(command.executable), *command.arguments],
+                            [str(command.executable), *active_arguments],
                             cwd=command.current_dir,
                             env=environment,
                             stdin=subprocess.DEVNULL,
@@ -141,12 +156,15 @@ class SystemApplicationEnvironmentRunner:
                             timeout=300,
                         )
                 except (subprocess.TimeoutExpired, ValueError) as exc:
+                    if attempt + 1 < total_attempts and command.fallback_arguments:
+                        time.sleep(_LOCAL_OPERATION_RETRY_DELAY_SECONDS)
+                        continue
                     raise ApplicationInstallError(
                         ErrorCode.INTERNAL_ERROR,
                         "Application environment command failed",
                     ) from exc
                 except OSError as exc:
-                    if attempt + 1 < _MAX_LOCAL_OPERATION_ATTEMPTS:
+                    if attempt + 1 < total_attempts:
                         time.sleep(_LOCAL_OPERATION_RETRY_DELAY_SECONDS)
                         continue
                     raise ApplicationInstallError(
@@ -166,7 +184,7 @@ class SystemApplicationEnvironmentRunner:
                         stdout=completed.stdout,
                         stderr=completed.stderr,
                     )
-                if attempt + 1 < _MAX_LOCAL_OPERATION_ATTEMPTS:
+                if attempt + 1 < total_attempts:
                     time.sleep(_LOCAL_OPERATION_RETRY_DELAY_SECONDS)
                     continue
                 raise ApplicationInstallError(
@@ -341,6 +359,7 @@ def install_application(
             environment=environment,
             runtime=runtime,
             dependencies=dependencies,
+            provider=provider,
             sdk_requirement=(snapshot.application.requires_watcherobot if snapshot.application.schema_version >= 3 else None),
             runner=runner,
             events=events,
@@ -621,20 +640,30 @@ def _prepare_runtime(
 ) -> _RuntimeResources:
     from watcherobot.runtime.repository import prepare_bundle
 
-    def report(pass_index: int) -> Callable[[int, int], None]:
-        def progress(completed: int, total: int) -> None:
-            if events is not None:
-                events.emit(ProgressEvent("preparing_runtime", "Verifying locked Application Runtime", {
-                    "stage_completed": pass_index * total + completed,
-                    "stage_total": 3 * total,
-                }))
-        return progress
+    last_total = 1
 
-    source = _load_runtime(source_root, on_progress=report(0) if events else None)
+    def report_source(completed: int, total: int) -> None:
+        nonlocal last_total
+        last_total = max(1, total)
+        if events is not None:
+            events.emit(ProgressEvent("preparing_runtime", "Verifying locked Application Runtime", {
+                "stage_completed": completed,
+                "stage_total": 2 * last_total,
+            }))
+
+    source = _load_runtime(source_root, on_progress=report_source if events else None)
     for attempt in range(_MAX_LOCAL_OPERATION_ATTEMPTS):
         try:
             published = prepare_bundle(source.root, paths.runtime.parent / "runtimes")
-            return _load_runtime(published, on_progress=report(2) if events else None)
+            bound = _bind_published_runtime(published, source)
+            if events is not None:
+                events.emit(ProgressEvent("preparing_runtime", "Verifying locked Application Runtime", {
+                    "stage_completed": 2 * last_total,
+                    "stage_total": 2 * last_total,
+                }))
+            return bound
+        except ApplicationInstallError:
+            raise
         except (OSError, ValueError) as exc:
             if isinstance(exc, OSError) and attempt + 1 < _MAX_LOCAL_OPERATION_ATTEMPTS:
                 time.sleep(_LOCAL_OPERATION_RETRY_DELAY_SECONDS)
@@ -644,6 +673,74 @@ def _prepare_runtime(
                 "Unable to prepare immutable Application Runtime",
             ) from exc
     raise AssertionError("unreachable")
+
+
+def _bind_published_runtime(
+    published_root: Path, verified_source: _RuntimeResources
+) -> _RuntimeResources:
+    """Rebind verified Runtime paths onto the published directory without rehashing the tree.
+
+    prepare_bundle() already proved published_root is byte-for-byte identical to
+    verified_source.root via canonical bundle_digest.
+    """
+    root = Path(published_root)
+    try:
+        if root.is_symlink() or not root.is_dir():
+            raise OSError("Published Application Runtime root is unavailable")
+        root = root.resolve()
+        source_manifest_bytes = (verified_source.root / _RUNTIME_MANIFEST).read_bytes()
+        published_manifest_path = root / _RUNTIME_MANIFEST
+        if published_manifest_path.is_symlink() or not published_manifest_path.is_file():
+            raise OSError("Published Application Runtime manifest is missing")
+        published_manifest_bytes = published_manifest_path.read_bytes()
+        if published_manifest_bytes != source_manifest_bytes:
+            raise ValueError("Published Application Runtime manifest mismatch")
+        manifest = json.loads(published_manifest_bytes.decode("utf-8"))
+        _require_runtime_identity(manifest)
+        python_root = _manifest_path(root, manifest["python"]["root"], "Python Runtime")
+        python = _manifest_path(root, manifest["python"]["executable"], "Python executable")
+        uv = _manifest_path(root, manifest["uv"]["executable"], "uv executable")
+        wheel = _manifest_path(root, manifest["watcherobot"]["wheel"], "watcherobot wheel")
+        if not python.is_relative_to(python_root):
+            raise ValueError("Python executable escapes its Runtime root")
+    except (
+        OSError,
+        RuntimeError,
+        UnicodeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        json.JSONDecodeError,
+    ) as exc:
+        raise ApplicationInstallError(
+            ErrorCode.INTERNAL_ERROR,
+            "Unable to prepare immutable Application Runtime",
+        ) from exc
+
+    if (
+        python_root.is_symlink()
+        or not python_root.is_dir()
+        or python.is_symlink()
+        or not python.is_file()
+        or uv.is_symlink()
+        or not uv.is_file()
+        or wheel.is_symlink()
+        or not wheel.is_file()
+    ):
+        raise ApplicationInstallError(
+            ErrorCode.RUNTIME_RESOURCES_MISSING,
+            "Application Runtime resources are missing",
+        )
+
+    return _RuntimeResources(
+        root=root,
+        runtime_id=verified_source.runtime_id,
+        python_executable=python,
+        uv_executable=uv,
+        watcherobot_wheel=wheel,
+        watcherobot_version=verified_source.watcherobot_version,
+        watcherobot_sdk_commit=verified_source.watcherobot_sdk_commit,
+    )
 
 
 def _load_runtime(
@@ -810,12 +907,39 @@ def _require_runtime_identity(manifest: object) -> None:
         raise ValueError("runtime ID does not match locked versions")
 
 
+def _validated_https_index_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    candidate = raw.strip()
+    if not candidate or any(ch.isspace() or ord(ch) < 32 for ch in candidate):
+        return None
+    parsed = urlsplit(candidate)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return candidate
+
+
+def _resolve_pip_index_url(provider: str) -> str | None:
+    override = _validated_https_index_url(os.environ.get("WATCHER_PIP_INDEX_URL"))
+    if override is not None:
+        return override
+    if provider == "gitee":
+        return CN_PYPI_MIRROR_INDEX_URL
+    return None
+
+
 def _create_environment(
     *,
     candidate: Path,
     environment: Path,
     runtime: _RuntimeResources,
     dependencies: tuple[str, ...],
+    provider: str = "huggingface",
     sdk_requirement: str | None = None,
     runner: ApplicationEnvironmentRunner,
     events: EventSink | None,
@@ -824,6 +948,36 @@ def _create_environment(
     command_environment = (
         ("WATCHER_EXPECTED_SDK_VERSION", sdk_requirement or ('==' + runtime.watcherobot_version)),
     )
+    official_install_args = (
+        "--no-config",
+        "--no-python-downloads",
+        "pip",
+        "install",
+        "--python",
+        str(python),
+        *(("--no-deps",) if sdk_requirement else ()),
+        *((str(runtime.watcherobot_wheel),) if not sdk_requirement else ()),
+        *dependencies,
+    )
+    index_url = _resolve_pip_index_url(provider)
+    if index_url is not None:
+        primary_install_args = (
+            "--no-config",
+            "--no-python-downloads",
+            "pip",
+            "install",
+            "--default-index",
+            index_url,
+            "--python",
+            str(python),
+            *(("--no-deps",) if sdk_requirement else ()),
+            *((str(runtime.watcherobot_wheel),) if not sdk_requirement else ()),
+            *dependencies,
+        )
+        fallback_install_args: tuple[tuple[str, ...], ...] = (official_install_args,)
+    else:
+        primary_install_args = official_install_args
+        fallback_install_args = ()
     commands = (
         ApplicationEnvironmentCommand(
             stage="creating_environment",
@@ -843,20 +997,11 @@ def _create_environment(
         ApplicationEnvironmentCommand(
             stage="installing_dependencies",
             executable=runtime.uv_executable,
-            arguments=(
-                "--no-config",
-                "--no-python-downloads",
-                "pip",
-                "install",
-                "--python",
-                str(python),
-                *(("--no-deps",) if sdk_requirement else ()),
-                *((str(runtime.watcherobot_wheel),) if not sdk_requirement else ()),
-                *dependencies,
-            ),
+            arguments=primary_install_args,
             current_dir=candidate,
             environment_root=environment,
             environment=command_environment,
+            fallback_arguments=fallback_install_args,
         ),
         ApplicationEnvironmentCommand(
             stage="checking_dependencies",
@@ -1108,38 +1253,116 @@ def _manifest_path(root: Path, value: object, label: str) -> Path:
     return resolved
 
 
+def _scan_runtime_files(root: Path) -> list[tuple[Path, str, int]]:
+    collected: list[tuple[Path, str, int]] = []
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                entry_path = Path(entry.path)
+                metadata = entry.stat(follow_symlinks=False)
+                is_link = stat.S_ISLNK(metadata.st_mode) or bool(
+                    getattr(metadata, "st_file_attributes", 0)
+                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+                )
+                if is_link:
+                    raise ValueError("Runtime contains a symbolic link")
+                if stat.S_ISDIR(metadata.st_mode):
+                    pending.append(entry_path)
+                elif stat.S_ISREG(metadata.st_mode):
+                    if entry_path.suffix.lower() in {".pyc", ".pyo"}:
+                        continue
+                    collected.append(
+                        (entry_path, entry_path.relative_to(root).as_posix(), metadata.st_size)
+                    )
+                else:
+                    raise ValueError("Runtime contains an unsupported entry")
+    collected.sort(key=lambda item: item[1])
+    return collected
+
+
 def _runtime_tree_sha256(
     root: Path, *, on_progress: Callable[[int, int], None] | None = None,
 ) -> str:
     digest = hashlib.sha256(_RUNTIME_TREE_PREFIX)
-    files: list[Path] = []
-    for path in root.rglob("*"):
-        if path.is_symlink():
-            raise ValueError("Runtime contains a symbolic link")
-        if path.is_file():
-            if path.suffix.lower() in {".pyc", ".pyo"}:
-                continue
-            files.append(path)
-        elif not path.is_dir():
-            raise ValueError("Runtime contains an unsupported entry")
-    total = sum(path.stat().st_size for path in files)
+    files = _scan_runtime_files(root)
+    total = sum(size for _, _, size in files)
     completed = 0
     last_report = 0.0
     if on_progress:
         on_progress(0, total)
-    for path in sorted(files, key=lambda value: value.relative_to(root).as_posix()):
-        relative = path.relative_to(root).as_posix().encode("utf-8")
-        digest.update(len(relative).to_bytes(8, "little"))
-        digest.update(relative)
-        digest.update(path.stat().st_size.to_bytes(8, "little"))
-        with path.open("rb") as file:
-            while block := file.read(64 * 1024):
-                digest.update(block)
-                completed += len(block)
-                now = time.monotonic()
-                if on_progress and now - last_report >= 0.1:
-                    on_progress(completed, total)
-                    last_report = now
+
+    def report_if_due() -> None:
+        nonlocal last_report
+        if not on_progress:
+            return
+        now = time.monotonic()
+        if now - last_report >= 0.1:
+            on_progress(completed, total)
+            last_report = now
+
+    def flush_batch(
+        batch: list[tuple[Path, str, int]],
+        pool: ThreadPoolExecutor | None,
+    ) -> None:
+        nonlocal completed
+        if not batch:
+            return
+        if pool is not None and len(batch) >= _TREE_HASH_PARALLEL_THRESHOLD:
+            payloads = list(pool.map(lambda item: item[0].read_bytes(), batch))
+        else:
+            payloads = [item[0].read_bytes() for item in batch]
+        for (_, rel_posix, size), data in zip(batch, payloads):
+            if len(data) != size:
+                raise ValueError("Runtime file changed during verification")
+            relative = rel_posix.encode("utf-8")
+            digest.update(len(relative).to_bytes(8, "little"))
+            digest.update(relative)
+            digest.update(size.to_bytes(8, "little"))
+            digest.update(data)
+            completed += len(data)
+            report_if_due()
+        batch.clear()
+
+    small_batch: list[tuple[Path, str, int]] = []
+    small_batch_bytes = 0
+    use_pool = len(files) >= _TREE_HASH_PARALLEL_THRESHOLD
+    workers = min(8, max(2, os.cpu_count() or 4))
+    pool = ThreadPoolExecutor(max_workers=workers) if use_pool else None
+    try:
+        for path, rel_posix, size in files:
+            if size <= _TREE_HASH_PREFETCH_MAX_FILE_BYTES:
+                if (
+                    len(small_batch) >= _TREE_HASH_PREFETCH_BATCH_FILES
+                    or small_batch_bytes + size > _TREE_HASH_PREFETCH_BATCH_BYTES
+                ):
+                    flush_batch(small_batch, pool)
+                    small_batch_bytes = 0
+                small_batch.append((path, rel_posix, size))
+                small_batch_bytes += size
+                continue
+
+            flush_batch(small_batch, pool)
+            small_batch_bytes = 0
+            relative = rel_posix.encode("utf-8")
+            digest.update(len(relative).to_bytes(8, "little"))
+            digest.update(relative)
+            digest.update(size.to_bytes(8, "little"))
+            read_bytes = 0
+            with path.open("rb") as file:
+                while block := file.read(_TREE_HASH_CHUNK_BYTES):
+                    digest.update(block)
+                    read_bytes += len(block)
+                    completed += len(block)
+                    report_if_due()
+            if read_bytes != size:
+                raise ValueError("Runtime file changed during verification")
+        flush_batch(small_batch, pool)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
     if on_progress:
         on_progress(completed, total)
     return digest.hexdigest()

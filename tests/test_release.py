@@ -265,9 +265,13 @@ def test_release_version_pr_runs_the_full_supported_compatibility_matrix() -> No
 
 def test_release_minimum_dependency_pins_satisfy_runtime_requirements() -> None:
     pyproject = tomli.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared_dependencies = [
+        *pyproject["project"]["dependencies"],
+        *pyproject["project"].get("optional-dependencies", {}).get("maintenance", []),
+    ]
     requirements = {
         canonicalize_name(requirement.name): requirement
-        for requirement in map(Requirement, pyproject["project"]["dependencies"])
+        for requirement in map(Requirement, declared_dependencies)
     }
     workflow = (ROOT / ".github" / "workflows" / "sdk-ci.yml").read_text(encoding="utf-8")
     minimum_step = workflow.split(

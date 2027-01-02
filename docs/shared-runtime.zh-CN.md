@@ -157,6 +157,8 @@ SDK 负责版本判定、操作锁、实例锁、应用停止、进程退出等�
 
 国内桌面固定向分发 CLI 传入 `--provider gitee`，国际桌面传入 `--provider huggingface`。应用商店、安装目录和桌面 OTA 分区不改变共享 Daemon 的实例目录，也不设置 Daemon 全局区域。创建、下载、安装仍使用 SDK 的 provider 合同；Desktop 不能另写一份分发实现。
 
+在 Windows 与 macOS 上，应用安装阶段的 Runtime 内容校验与目录发布采用有界多线程并发及单遍摘要-时间戳计算（继续保持内容指纹防碰撞、符号链接边界及可执行位校验），发布后直接复用已校验目录而不重复扫描。`--provider gitee` 渠道在 `uv pip install` 时默认优先使用阿里云 PyPI 镜像，镜像失败时自动回退至官方 PyPI（并支持无凭据 HTTPS 的 `WATCHER_PIP_INDEX_URL` 覆盖）；`esptool` 调整为可选 `maintenance` extra（桌面维护打包显式安装，应用虚拟环境不再默认拉取）。
+
 只有一个桌面客户端时，正常退出仍停止共享 Daemon。两版同时运行时，Desktop 通过进程持有的文件锁登记客户端：退出一版保留服务，最后一版正常退出才调用 SDK 停止接口。进程崩溃释放锁，后续客户端可清理失效登记；退出失败保留登记以便重试。该登记属于桌面客户端协调，不引入第二个 Daemon 或改变 SDK CLI 的显式停止行为。安装维护仍使用 SDK 维护锁，安装期间其他桌面可能短暂断线重连。
 
 Windows OTA 的下载失败不停止现有 Runtime；`prepare-update` 为每次更新返回专属 token，只有持有同一 token 的 `cancel-update` 才能解除排空，避免一个桌面取消另一个桌面的更新。Daemon 进入关机流程后 token 立即失效，取消更新不能重新开放 Application 启动入口。安装失败恢复桌面退出状态，后续由用户重试。操作系统强制终止桌面不等同于正常退出，不能保证执行停止回调。
