@@ -284,6 +284,48 @@ def test_discovery_catalog_dedupes_filters_scan_id_and_expires() -> None:
     assert catalog.list_devices(now=111.0) == []
 
 
+def test_discovery_catalog_overlapping_scans_do_not_clobber_scan_hits() -> None:
+    catalog = LanDiscoveryCatalog(ttl_seconds=10.0)
+    scan_1 = "1" * 32
+    scan_2 = "2" * 32
+    catalog.begin_scan(scan_1, now=100.0)
+    catalog.begin_scan(scan_2, now=100.1)
+
+    assert catalog.record(
+        DiscoverResponse(
+            scan_id=scan_1,
+            device_id=DEVICE_ID_A,
+            firmware_mode="ai-chat",
+            availability="ready",
+            confirm_supported=True,
+        ),
+        peer_ip="192.168.1.20",
+        interface_name="en0",
+        local_ip="192.168.1.10",
+        now=100.2,
+    )
+    assert catalog.record(
+        DiscoverResponse(
+            scan_id=scan_2,
+            device_id=DEVICE_ID_A,
+            firmware_mode="ai-chat",
+            availability="busy",
+            confirm_supported=True,
+        ),
+        peer_ip="192.168.1.20",
+        interface_name="en0",
+        local_ip="192.168.1.10",
+        now=100.3,
+    )
+
+    hit_1 = catalog.get_for_scan(DEVICE_ID_A, scan_1, now=100.4)
+    hit_2 = catalog.get_for_scan(DEVICE_ID_A, scan_2, now=100.4)
+    assert hit_1 is not None and hit_1.availability == "ready"
+    assert hit_2 is not None and hit_2.availability == "busy"
+    assert len(catalog.list_devices_for_scan(scan_1, now=100.4)) == 1
+    assert len(catalog.list_devices_for_scan(scan_2, now=100.4)) == 1
+
+
 def test_bindings_store_multi_device_and_v1_migration(tmp_path: Path) -> None:
     store = DeviceBindingsStore(tmp_path)
     legacy_secret = "1" * 64
@@ -1266,6 +1308,456 @@ def test_discover_directed_ip_terminates_with_frozen_clock(tmp_path: Path) -> No
                 timeout=2.0,
             )
             assert result["discovered"] == []
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_manual_local_connect_stale_binding_auto_escalates_to_reconfirm_and_heals(
+    tmp_path: Path,
+) -> None:
+    """Manual local-connect whose reunite times out while robot is ready on LAN auto-escalates."""
+
+    async def scenario() -> None:
+        clock = FakeClock(1000.0)
+        app_dir = tmp_path / "apps"
+        app_dir.mkdir()
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+        channels: list[FakeChannel] = []
+
+        async def factory(interface: PairingUdpInterface, _port: int, handler: Any) -> FakeChannel:
+            ch = FakeChannel(interface, handler)
+            channels.append(ch)
+            return ch
+
+        store = DeviceBindingsStore(tmp_path / "state")
+        stale_secret = "11" * 32
+        store.upsert_device(
+            DeviceBinding(
+                device_id=DEVICE_ID_A,
+                binding_secret=stale_secret,
+                target_mode=LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+                last_peer_ip="192.168.1.50",
+                last_ws_port=8765,
+                paired_at_ms=1000,
+                last_connected_at_ms=1000,
+            )
+        )
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app=None,
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+            device_bindings_store=store,
+            managed_app_root=app_dir,
+            clock=clock,
+            pairing_interface_provider=lambda: (iface,),
+            pairing_channel_factory=factory,
+        )
+        await runtime.start()
+        try:
+            # Explicit manual connect_local_device with stale secret; robot moved to .88 via DHCP.
+            await runtime.connect_local_device(
+                DEVICE_ID_A,
+                host_name="AliceMac",
+                reconfirm_on_stale=True,
+            )
+            assert runtime.device_pairing.state is DevicePairingState.DISCOVERING
+            assert runtime.device_pairing.reuniting is True
+            assert runtime.device_status()["device"]["reconfirm_reason"] is None
+
+            # Robot ignores link.reunite.request because secret is stale; expire reunite scan.
+            channels[0].broadcasts.clear()
+            channels[0].unicasts.clear()
+            clock.advance(4.0)
+
+            async def answer_broadcast_discover() -> None:
+                for _ in range(100):
+                    for raw in list(channels[0].broadcasts):
+                        msg = parse_udp_message(raw)
+                        if isinstance(msg, DiscoverRequest):
+                            await runtime.pairing_udp.handle_datagram(
+                                encode_udp_message(
+                                    DiscoverResponse(
+                                        scan_id=msg.scan_id,
+                                        device_id=DEVICE_ID_A,
+                                        firmware_mode="ai-chat",
+                                        availability="ready",
+                                        confirm_supported=True,
+                                    )
+                                ),
+                                ("192.168.1.88", PAIRING_UDP_PORT),
+                                interface=iface,
+                            )
+                            return
+                    await asyncio.sleep(0.02)
+
+            responder = asyncio.create_task(answer_broadcast_discover())
+            expired = await runtime.pairing_udp.expire_once()
+            await responder
+            assert expired is True
+
+            # Daemon must have auto-escalated to on-device confirmation targeting new IP .88
+            status = runtime.device_status()
+            assert status["device"]["state"] == "discovering"
+            assert status["device"]["confirming"] is True
+            assert status["device"]["local_device_id"] == DEVICE_ID_A
+            assert status["device"]["reconfirm_reason"] == "local_binding_stale"
+            assert status["device"]["last_error"] is None
+
+            # Existing remembered binding must stay intact until confirm actually succeeds!
+            preserved = store.get_device(DEVICE_ID_A)
+            assert preserved is not None
+            assert preserved.binding_secret == stale_secret
+
+            # Send confirm unicast and verify target IP + host_name
+            channels[0].unicasts.clear()
+            assert await runtime.pairing_udp.broadcast_once() is True
+            assert len(channels[0].unicasts) == 1
+            confirm_bytes, confirm_dest = channels[0].unicasts[0]
+            assert confirm_dest == ("192.168.1.88", PAIRING_UDP_PORT)
+            confirm_req = parse_udp_message(confirm_bytes)
+            assert isinstance(confirm_req, PairConfirmRequest)
+            assert confirm_req.device_id == DEVICE_ID_A
+            assert confirm_req.host_name == "AliceMac"
+
+            # Robot accepts confirm + completes HardwareHello -> binding heals automatically!
+            dev_priv, dev_pub = generate_keypair()
+            shared = x25519(dev_priv, bytes.fromhex(confirm_req.client_public_key))
+            token, new_secret, mac = derive_confirm_secrets(
+                shared_secret=shared,
+                request_id=confirm_req.request_id,
+                daemon_instance_id=confirm_req.daemon_instance_id,
+                device_id=DEVICE_ID_A,
+                target_mode=confirm_req.target_mode,
+                websocket_port=confirm_req.websocket_port,
+                client_public_key=confirm_req.client_public_key,
+                device_public_key=dev_pub.hex(),
+            )
+            await runtime.pairing_udp.handle_datagram(
+                encode_udp_message(
+                    PairConfirmAccept(
+                        request_id=confirm_req.request_id,
+                        daemon_instance_id=confirm_req.daemon_instance_id,
+                        device_id=DEVICE_ID_A,
+                        target_mode=confirm_req.target_mode,
+                        device_public_key=dev_pub.hex(),
+                        confirm_mac=mac,
+                    )
+                ),
+                ("192.168.1.88", PAIRING_UDP_PORT),
+                interface=iface,
+            )
+            await runtime._authorize_hardware_hello(
+                parse_hardware_hello(
+                    {
+                        "type": "sys.client.hello",
+                        "code": 0,
+                        "data": {
+                            "role": "hardware",
+                            "pairing_protocol": LAN_PAIRING_PROTOCOL,
+                            "pairing_version": LAN_PAIRING_CONFIRM_VERSION,
+                            "pair_request_id": confirm_req.request_id,
+                            "daemon_instance_id": confirm_req.daemon_instance_id,
+                            "session_token": token,
+                            "mode": confirm_req.target_mode,
+                        },
+                    }
+                ),
+                "192.168.1.88",
+            )
+            healed = store.get_device(DEVICE_ID_A)
+            assert healed is not None
+            assert healed.binding_secret == new_secret
+            assert healed.binding_secret != stale_secret
+            assert healed.last_peer_ip == "192.168.1.88"
+            assert runtime.device_status()["device"]["online"] is True
+            assert runtime.device_status()["device"]["reconfirm_reason"] is None
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_manual_local_connect_stale_outcomes_unreachable_busy_and_no_auto_reconfirm(
+    tmp_path: Path,
+) -> None:
+    """Distinguish offline (reunite_unavailable), busy (device_busy), and stale without confirm."""
+
+    async def scenario() -> None:
+        clock = FakeClock(2000.0)
+        app_dir = tmp_path / "apps"
+        app_dir.mkdir()
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+        channels: list[FakeChannel] = []
+
+        async def factory(interface: PairingUdpInterface, _port: int, handler: Any) -> FakeChannel:
+            ch = FakeChannel(interface, handler)
+            channels.append(ch)
+            return ch
+
+        store = DeviceBindingsStore(tmp_path / "state")
+        store.upsert_device(
+            DeviceBinding(
+                device_id=DEVICE_ID_A,
+                binding_secret="22" * 32,
+                target_mode=LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+                last_peer_ip="192.168.1.50",
+                last_ws_port=8765,
+            )
+        )
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app=None,
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+            device_bindings_store=store,
+            managed_app_root=app_dir,
+            clock=clock,
+            pairing_interface_provider=lambda: (iface,),
+            pairing_channel_factory=factory,
+        )
+        await runtime.start()
+        try:
+            # 1. Truly unreachable on LAN -> reunite_unavailable
+            await runtime.connect_local_device(DEVICE_ID_A)
+            clock.advance(4.0)
+            assert await runtime.pairing_udp.expire_once() is True
+            status = runtime.device_status()
+            assert status["device"]["state"] == "idle"
+            assert status["device"]["confirming"] is False
+            assert status["device"]["last_error"] == "reunite_unavailable"
+            assert status["device"]["reconfirm_reason"] is None
+
+            async def answer_unicast_discover(
+                *, availability: str, confirm_supported: bool
+            ) -> None:
+                for _ in range(100):
+                    for raw, _dest in list(channels[0].unicasts):
+                        msg = parse_udp_message(raw)
+                        if isinstance(msg, DiscoverRequest):
+                            await runtime.pairing_udp.handle_datagram(
+                                encode_udp_message(
+                                    DiscoverResponse(
+                                        scan_id=msg.scan_id,
+                                        device_id=DEVICE_ID_A,
+                                        firmware_mode="ai-chat",
+                                        availability=availability,
+                                        confirm_supported=confirm_supported,
+                                    )
+                                ),
+                                ("192.168.1.50", PAIRING_UDP_PORT),
+                                interface=iface,
+                            )
+                            return
+                    await asyncio.sleep(0.01)
+
+            # 2. Alive on LAN with availability="busy" -> device_busy (never pop confirm!)
+            await runtime.connect_local_device(DEVICE_ID_A)
+            channels[0].unicasts.clear()
+            clock.advance(4.0)
+            responder = asyncio.create_task(
+                answer_unicast_discover(availability="busy", confirm_supported=True)
+            )
+            assert await runtime.pairing_udp.expire_once() is True
+            await responder
+            status = runtime.device_status()
+            assert status["device"]["state"] == "idle"
+            assert status["device"]["confirming"] is False
+            assert status["device"]["last_error"] == "device_busy"
+
+            # 3. Alive & ready on LAN, but confirm_supported=False -> local_binding_stale
+            await runtime.connect_local_device(DEVICE_ID_A)
+            channels[0].unicasts.clear()
+            clock.advance(4.0)
+            responder = asyncio.create_task(
+                answer_unicast_discover(availability="ready", confirm_supported=False)
+            )
+            assert await runtime.pairing_udp.expire_once() is True
+            await responder
+            status = runtime.device_status()
+            assert status["device"]["state"] == "idle"
+            assert status["device"]["confirming"] is False
+            assert status["device"]["last_error"] == "local_binding_stale"
+
+            # 4. Alive & ready on LAN with confirm_supported=True, but reconfirm_on_stale=False -> local_binding_stale
+            await runtime.connect_local_device(DEVICE_ID_A, reconfirm_on_stale=False)
+            channels[0].unicasts.clear()
+            clock.advance(4.0)
+            responder = asyncio.create_task(
+                answer_unicast_discover(availability="ready", confirm_supported=True)
+            )
+            assert await runtime.pairing_udp.expire_once() is True
+            await responder
+            status = runtime.device_status()
+            assert status["device"]["state"] == "idle"
+            assert status["device"]["confirming"] is False
+            assert status["device"]["last_error"] == "local_binding_stale"
+
+            # 5. Robot powers off shortly after being cached (<30s TTL): must NOT trust stale
+            # discovery cache to falsely escalate into confirm!
+            await runtime.connect_local_device(DEVICE_ID_A, reconfirm_on_stale=True)
+            channels[0].unicasts.clear()
+            channels[0].broadcasts.clear()
+            clock.advance(4.0)
+            assert await runtime.pairing_udp.expire_once() is True
+            status = runtime.device_status()
+            assert status["device"]["state"] == "idle"
+            assert status["device"]["confirming"] is False
+            assert status["device"]["last_error"] == "reunite_unavailable"
+            assert status["device"]["reconfirm_reason"] is None
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_background_auto_reunite_never_escalates_to_physical_confirm(
+    tmp_path: Path,
+) -> None:
+    """Background auto-reunite timeouts must NEVER probe or pop an unsolicited robot confirm."""
+
+    async def scenario() -> None:
+        clock = FakeClock(3000.0)
+        app_dir = tmp_path / "apps"
+        app_dir.mkdir()
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+        channels: list[FakeChannel] = []
+
+        async def factory(interface: PairingUdpInterface, _port: int, handler: Any) -> FakeChannel:
+            ch = FakeChannel(interface, handler)
+            channels.append(ch)
+            return ch
+
+        store = DeviceBindingsStore(tmp_path / "state")
+        store.upsert_device(
+            DeviceBinding(
+                device_id=DEVICE_ID_A,
+                binding_secret="33" * 32,
+                target_mode=LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+                last_peer_ip="192.168.1.50",
+                last_ws_port=8765,
+            )
+        )
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app=None,
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+            device_bindings_store=store,
+            managed_app_root=app_dir,
+            clock=clock,
+            pairing_interface_provider=lambda: (iface,),
+            pairing_channel_factory=factory,
+        )
+        await runtime.start()
+        try:
+            # Startup triggered background auto-reunite for DEVICE_ID_A
+            assert runtime.device_pairing.state is DevicePairingState.DISCOVERING
+            assert runtime.device_pairing.reuniting is True
+            channels[0].broadcasts.clear()
+            channels[0].unicasts.clear()
+
+            clock.advance(11.0)
+            assert await runtime.pairing_udp.expire_once() is True
+
+            # Zero DiscoverRequest sent and zero physical confirmation escalated
+            sent_discover = [
+                parse_udp_message(raw)
+                for raw in [*channels[0].broadcasts, *(raw for raw, _ in channels[0].unicasts)]
+                if isinstance(parse_udp_message(raw), DiscoverRequest)
+            ]
+            assert sent_discover == []
+            status = runtime.device_status()
+            assert status["device"]["state"] == "idle"
+            assert status["device"]["confirming"] is False
+            assert status["device"]["reconfirm_reason"] is None
+            assert status["device"]["last_error"] == "reunite_unavailable"
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+def test_rest_local_connect_accepts_host_name_reconfirm_flag_and_exposes_reconfirm_reason(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(4000.0)
+        app_dir = tmp_path / "apps"
+        app_dir.mkdir()
+        iface = PairingUdpInterface(
+            interface_name="en0",
+            local_ip="192.168.1.10",
+            netmask="255.255.255.0",
+            broadcast_ip="192.168.1.255",
+        )
+
+        async def factory(interface: PairingUdpInterface, _port: int, handler: Any) -> FakeChannel:
+            return FakeChannel(interface, handler)
+
+        store = DeviceBindingsStore(tmp_path / "state")
+        store.upsert_device(
+            DeviceBinding(
+                device_id=DEVICE_ID_A,
+                binding_secret="44" * 32,
+                target_mode=LAN_PAIRING_TARGET_MODE_DESKTOP_LINK,
+                last_peer_ip="192.168.1.50",
+                last_ws_port=8765,
+            )
+        )
+        runtime = DaemonRuntime(
+            application_dir=app_dir,
+            current_app=None,
+            external_port=0,
+            control_port=0,
+            pairing_udp_port=0,
+            device_bindings_store=store,
+            managed_app_root=app_dir,
+            clock=clock,
+            pairing_interface_provider=lambda: (iface,),
+            pairing_channel_factory=factory,
+        )
+        await runtime.start()
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(base_url=runtime.control_server.base_url) as client:
+                r = await client.post(
+                    "/daemon/devices/local-connect",
+                    json={
+                        "device_id": DEVICE_ID_A,
+                        "host_name": "DeskMac",
+                        "reconfirm_on_stale": False,
+                    },
+                )
+                assert r.status_code == 202
+                body = r.json()
+                assert body["device"]["reuniting"] is True
+                assert body["device"]["reconfirm_reason"] is None
+
+                g = await client.get("/daemon/devices")
+                assert g.status_code == 200
+                assert "reconfirm_reason" in g.json()["device"]
         finally:
             await runtime.stop()
 

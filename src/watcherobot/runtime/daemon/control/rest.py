@@ -79,6 +79,8 @@ class LocalDeviceConnectRequest(BaseModel):
 
     device_id: str
     device_ip: IPv4Address | None = None
+    host_name: str | None = None
+    reconfirm_on_stale: bool = True
 
 
 class LocalDeviceDisconnectRequest(BaseModel):
@@ -266,6 +268,8 @@ class ApplicationController(Protocol):
         device_id: str,
         *,
         device_ip: str | None = None,
+        host_name: str | None = None,
+        reconfirm_on_stale: bool = True,
     ) -> dict[str, Any]:
         """Reconnect a remembered local device without re-confirmation."""
 
@@ -699,6 +703,8 @@ class DaemonControlAPI:
                         if request.device_ip is not None
                         else None
                     ),
+                    host_name=request.host_name,
+                    reconfirm_on_stale=request.reconfirm_on_stale,
                 )
             except PairingSessionError as exc:
                 status_code = (

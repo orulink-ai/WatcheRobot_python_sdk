@@ -103,6 +103,18 @@ class PairingUdpInterface:
 
 
 @dataclass(frozen=True)
+class PairingExpiredEvent:
+    """Snapshot of the pairing attempt that just expired."""
+
+    request_id: str | None
+    last_error: str | None
+    reuniting: bool
+    confirming: bool
+    local_device_id: str | None
+    account_device_id: str | None
+
+
+@dataclass(frozen=True)
 class _AccountPeer:
     scope: tuple[str, bytes] = field(repr=False)
     interface: PairingUdpInterface | None
@@ -377,6 +389,10 @@ class PairingUdpService:
             [DiscoverResponse, str, PairingUdpInterface | None],
             Awaitable[bool] | bool,
         ] | None = None,
+        expired_listener: Callable[
+            [PairingExpiredEvent],
+            Awaitable[bool] | bool,
+        ] | None = None,
     ) -> None:
         self._session = session
         self._requested_port = port
@@ -389,6 +405,7 @@ class PairingUdpService:
         self._idle_listener = idle_listener
         self._availability_listener = availability_listener
         self._discovery_listener = discovery_listener
+        self._expired_listener = expired_listener
         self._channels: dict[
             PairingUdpInterface,
             PairingUdpChannelContract,
@@ -1001,16 +1018,23 @@ class PairingUdpService:
         cancel_message = self._session.pending_cancel_message()
         confirm_cancel = self._session.pending_confirm_cancel_message()
         peer_ip = self._session.expected_peer_ip
+        expired_request = self._session.current_request
+        was_reuniting = self._session.reuniting
+        was_confirming = self._session.confirming
+        expired_local_device_id = self._session.local_device_id
+        expired_account_device_id = self._session.account_device_id
         expired = self._session.expire(now=self._clock())
         if expired:
+            last_error_raw = self._session.snapshot()["last_error"]
+            last_error = last_error_raw if isinstance(last_error_raw, str) else None
             self._scan_peer = None
             self._scan_id = None
-            if self._session.snapshot()["last_error"] == "reunite_unavailable":
+            if last_error == "reunite_unavailable":
                 self._account_hint = None
                 if self._probe_status == "sent":
                     self._probe_status = "no_valid_reply"
             self._emit_event(
-                f"Device pairing expired (reason={self._session.snapshot()['last_error']}, "
+                f"Device pairing expired (reason={last_error}, "
                 f"network={self.lan_diagnostics()})",
                 warning=True,
             )
@@ -1021,7 +1045,26 @@ class PairingUdpService:
             )
             self._selected_interface = None
             self._target_peer_ip = None
-            await self._notify_state()
+            handled = False
+            if self._expired_listener is not None:
+                event = PairingExpiredEvent(
+                    request_id=(
+                        expired_request.request_id
+                        if expired_request is not None
+                        else None
+                    ),
+                    last_error=last_error,
+                    reuniting=was_reuniting,
+                    confirming=was_confirming,
+                    local_device_id=expired_local_device_id,
+                    account_device_id=expired_account_device_id,
+                )
+                outcome = self._expired_listener(event)
+                handled = bool(
+                    await outcome if inspect.isawaitable(outcome) else outcome
+                )
+            if not handled:
+                await self._notify_state()
         return expired
 
     def _send_cancel_message(
