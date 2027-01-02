@@ -314,3 +314,93 @@ def test_published_bundle_rejects_executable_permission_damage(tmp_path: Path) -
     (published / "runtime").chmod(0o644)
     with pytest.raises(ValueError, match="integrity"):
         prepare_bundle(source, tmp_path / "shared")
+
+
+def test_first_publication_reads_source_and_staging_once_without_orphan_receipt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "source"
+    (source / "python").mkdir(parents=True)
+    for idx in range(12):
+        (source / "python" / f"mod_{idx:02d}.py").write_bytes(f"value = {idx}\n".encode())
+    (source / "runtime.bin").write_bytes(b"runtime-binary-payload")
+
+    shared = tmp_path / "shared"
+    source_reads: dict[str, int] = {}
+    staging_reads: dict[str, int] = {}
+    original_open = Path.open
+
+    def counting_open(self: Path, mode: str = "r", *args, **kwargs):
+        if "r" in mode:
+            text = str(self)
+            if "mod_00.py" in text:
+                if ".staging-" in text:
+                    staging_reads[text] = staging_reads.get(text, 0) + 1
+                elif str(source.name) in text:
+                    source_reads[text] = source_reads.get(text, 0) + 1
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counting_open)
+
+    published = prepare_bundle(source, shared)
+
+    # First publication must verify source and staging in one pass each, not 3 passes each.
+    assert sum(source_reads.values()) == 1
+    assert sum(staging_reads.values()) == 1
+    # Only receipts for source and published target should remain (no orphan .staging-* receipt).
+    receipts = list((shared / ".verification").glob("*.json"))
+    assert len(receipts) == 2
+    assert published.is_dir()
+    assert bundle_digest(published) == bundle_digest(source)
+
+
+def test_parallel_bundle_digest_matches_canonical_sha256(tmp_path: Path) -> None:
+    from watcherobot.runtime import bundle_verification, repository
+
+    root = tmp_path / "bundle"
+    (root / "nested").mkdir(parents=True)
+    files = {
+        "a.bin": b"alpha" * 1000,
+        "nested/b.py": b"print('beta')\n",
+        "nested/c.bin": b"gamma" * 4096,
+    }
+    for rel, payload in files.items():
+        (root / rel).write_bytes(payload)
+
+    digest, stamp = bundle_verification.digest_and_stamp(
+        root, bundle_digest, single_pass=repository._bundle_digest_and_stamp
+    )
+    assert digest == bundle_digest(root)
+    assert stamp == bundle_verification.tree_stamp(root)
+
+
+def test_single_pass_digest_respects_platform_flag_and_stale_receipt_refresh(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from watcherobot.runtime import bundle_verification, repository
+
+    source = tmp_path / "source"
+    source.mkdir()
+    for idx in range(5):
+        (source / f"file_{idx}.bin").write_bytes(f"payload-{idx}".encode())
+
+    # Isolate executable-bit hashing toggle from OS path-prefix conversion so Linux/macOS CI
+    # does not prepend \\?\ onto POSIX paths when testing running_on_windows=True.
+    monkeypatch.setattr(repository, "_windows_extended_path", lambda path: path)
+    for fake_windows in (True, False):
+        monkeypatch.setattr(repository, "_running_on_windows", lambda v=fake_windows: v)
+        single_digest, _ = bundle_verification.digest_and_stamp(
+            source, bundle_digest, single_pass=repository._bundle_digest_and_stamp
+        )
+        assert single_digest == bundle_digest(source)
+
+    monkeypatch.undo()
+    shared = tmp_path / "shared"
+    first = prepare_bundle(source, shared)
+    assert first.is_dir()
+
+    # Mutating source invalidates the old receipt and refreshes cleanly via digest_and_stamp.
+    (source / "file_0.bin").write_bytes(b"payload-0-updated")
+    second = prepare_bundle(source, shared)
+    assert second != first
+    assert bundle_digest(second) == bundle_digest(source)

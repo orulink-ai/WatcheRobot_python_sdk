@@ -19,7 +19,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             import esptool  # type: ignore[import-untyped]
         except ImportError as exc:
-            raise SystemExit("esptool is not installed in the Desktop Runtime") from exc
+            raise SystemExit(
+                "esptool is not installed; install the optional extra with pip install 'watcherobot[maintenance]'"
+            ) from exc
         try:
             esptool.main(args[1:])
         except SystemExit as exc:

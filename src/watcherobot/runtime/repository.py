@@ -6,7 +6,6 @@ in runtime.cleanup retains running executables, rollback and application referen
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import time
@@ -15,7 +14,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from collections.abc import Iterator
 
-from .bundle_verification import bundle_paths, remember, verified_digest
+from .bundle_verification import (
+    compute_bundle_digest,
+    compute_bundle_digest_and_stamp,
+    remember,
+    verified_digest,
+    verify_staged_bundle,
+)
 from .cancellation import check_cancelled
 
 from .daemon.instance import (
@@ -88,40 +93,20 @@ def operation_lock(root: Path | None = None, *, timeout: float = 30) -> Iterator
 
 def bundle_digest(root: Path) -> str:
     """Hash names, executable semantics and bytes of one Runtime bundle."""
-    root = Path(_windows_extended_path(root))
-    digest = hashlib.sha256(b"watcher-runtime-bundle-v2\0")
-    for path in sorted(bundle_paths(root)):
-        check_cancelled()
-        if path.is_symlink():
-            target = os.readlink(path)
-            if Path(target).is_absolute() or not path.resolve(
-                strict=True
-            ).is_relative_to(root.resolve()):
-                raise ValueError("Runtime bundle links must stay inside the bundle")
-            name = path.relative_to(root).as_posix().encode("utf-8")
-            value = target.encode("utf-8")
-            digest.update(
-                b"link"
-                + len(name).to_bytes(8, "big")
-                + name
-                + len(value).to_bytes(8, "big")
-                + value
-            )
-            continue
-        if path.is_file():
-            if path.suffix.lower() in {".pyc", ".pyo"}:
-                continue
-            name = path.relative_to(root).as_posix().encode("utf-8")
-            digest.update(len(name).to_bytes(8, "big"))
-            digest.update(name)
-            executable = path.stat().st_mode & 0o111 if not _running_on_windows() else 0
-            digest.update(executable.to_bytes(2, "big"))
-            digest.update(path.stat().st_size.to_bytes(8, "big"))
-            with path.open("rb") as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    check_cancelled()
-                    digest.update(block)
-    return digest.hexdigest()
+    return compute_bundle_digest(
+        Path(_windows_extended_path(root)),
+        running_on_windows=_running_on_windows(),
+    )
+
+
+def _bundle_digest_and_stamp(root: Path) -> tuple[str, str | None]:
+    return compute_bundle_digest_and_stamp(
+        Path(_windows_extended_path(root)),
+        running_on_windows=_running_on_windows(),
+    )
+
+
+_DEFAULT_BUNDLE_DIGEST = bundle_digest
 
 
 def prepare_bundle(source: Path, repository: Path | None = None) -> Path:
@@ -133,13 +118,29 @@ def prepare_bundle(source: Path, repository: Path | None = None) -> Path:
     root = root.resolve()
     if root == source or root.is_relative_to(source):
         raise ValueError("Runtime repository must be outside its source")
+    single_pass = (
+        _bundle_digest_and_stamp if bundle_digest is _DEFAULT_BUNDLE_DIGEST else None
+    )
     with operation_lock(root):
         cache = _published_path(root / ".verification")
-        identity, _ = verified_digest(_published_path(source), cache, bundle_digest)
+        identity, _ = verified_digest(
+            _published_path(source),
+            cache,
+            bundle_digest,
+            single_pass=single_pass,
+        )
         target = root / identity
         published_target = _published_path(target)
         if published_target.exists():
-            if verified_digest(published_target, cache, bundle_digest)[0] != identity:
+            if (
+                verified_digest(
+                    published_target,
+                    cache,
+                    bundle_digest,
+                    single_pass=single_pass,
+                )[0]
+                != identity
+            ):
                 raise ValueError("Published Runtime integrity check failed")
             os.utime(published_target, None)
             return published_target
@@ -148,7 +149,11 @@ def prepare_bundle(source: Path, repository: Path | None = None) -> Path:
         try:
             _copy_bundle(source, staging)
             check_cancelled()
-            staged_identity, staged_stamp = verified_digest(published_staging, cache, bundle_digest)
+            staged_identity, staged_stamp = verify_staged_bundle(
+                published_staging,
+                bundle_digest,
+                single_pass=single_pass,
+            )
             if staged_identity != identity:
                 raise ValueError("Staged Runtime integrity check failed")
             # copytree preserves source timestamps; grace must start at publication.

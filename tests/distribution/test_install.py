@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -795,3 +796,255 @@ def test_install_isolates_uv_cache_inside_store_root(tmp_path: Path, monkeypatch
     )
     assert captured_default.get("UV_CACHE_DIR") != str(tmp_path / "host-locked-uv-cache")
     assert captured_default.get("UV_CACHE_DIR")
+
+
+def test_prepare_runtime_verifies_published_tree_once_and_rejects_mid_publish_tampering(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "published-source"
+    _write_source(source)
+    runtime = tmp_path / "runtime-source"
+    _write_runtime(runtime)
+    original_tree_hash = install_module._runtime_tree_sha256
+    tree_hash_calls: list[Path] = []
+
+    def tracking_tree_hash(root: Path, **kwargs) -> str:
+        tree_hash_calls.append(root)
+        return original_tree_hash(root, **kwargs)
+
+    monkeypatch.setattr(install_module, "_runtime_tree_sha256", tracking_tree_hash)
+
+    store_root = tmp_path / "application-store"
+    installed = install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=store_root,
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=FakeEnvironmentRunner(),
+    )
+
+    assert installed.application_id == "com.example.demo"
+    # _prepare_runtime verifies the published immutable directory exactly once (no double hash, no TOCTOU).
+    assert len(tree_hash_calls) == 1
+    normalized_checked = Path(str(tree_hash_calls[0].resolve()).removeprefix("\\\\?\\"))
+    assert (store_root / "runtimes").resolve() in normalized_checked.parents
+
+    # Tampering with source right before publication must still be rejected by published verification.
+    real_prepare = runtime_repository.prepare_bundle
+
+    def tampering_prepare(src: Path, repo: Path | None = None) -> Path:
+        uv_file = src / ("uv.exe" if platform.system() == "Windows" else "uv")
+        uv_file.write_bytes(b"tampered-after-manifest-parse")
+        return real_prepare(src, repo)
+
+    monkeypatch.setattr(runtime_repository, "prepare_bundle", tampering_prepare)
+    with pytest.raises(ApplicationInstallError) as exc_info:
+        install_application(
+            provider="huggingface",
+            repo_id=SPACE_ID,
+            commit=COMMIT,
+            store_root=tmp_path / "application-store-tampered",
+            runtime_root=runtime,
+            hub=FakeHub(source),
+            environment_runner=FakeEnvironmentRunner(),
+        )
+    assert exc_info.value.code is ErrorCode.RUNTIME_UV_INTEGRITY_FAILED
+
+
+def test_gitee_provider_uses_cn_mirror_with_official_pypi_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("WATCHER_PIP_INDEX_URL", raising=False)
+    source = tmp_path / "published-source"
+    _write_source(source)
+    runtime = tmp_path / "runtime-source"
+    _write_runtime(runtime)
+    runner = FakeEnvironmentRunner()
+
+    install_application(
+        provider="gitee",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "application-store-cn",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=runner,
+    )
+
+    install_cmd = next(
+        cmd for cmd in runner.commands if cmd.stage == "installing_dependencies"
+    )
+    assert "--default-index" in install_cmd.arguments
+    idx = install_cmd.arguments.index("--default-index")
+    assert install_cmd.arguments[idx + 1] == install_module.CN_PYPI_MIRROR_INDEX_URL
+    assert len(install_cmd.fallback_arguments) == 1
+    assert "--default-index" not in install_cmd.fallback_arguments[0]
+
+    # Global provider keeps official PyPI directly without CN mirror.
+    global_runner = FakeEnvironmentRunner()
+    install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "application-store-global",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=global_runner,
+    )
+    global_cmd = next(
+        cmd for cmd in global_runner.commands if cmd.stage == "installing_dependencies"
+    )
+    assert "--default-index" not in global_cmd.arguments
+    assert global_cmd.fallback_arguments == ()
+
+
+def test_environment_runner_switches_to_fallback_arguments_after_primary_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    invocations: list[list[str]] = []
+
+    def fake_run(args, *a, **kwargs):
+        invocations.append(list(args))
+        return SimpleNamespace(
+            returncode=1 if len(invocations) == 1 else 0,
+            stdout=b"",
+            stderr=b"mirror unavailable" if len(invocations) == 1 else b"",
+        )
+
+    monkeypatch.setattr(install_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(install_module.time, "sleep", lambda _: None)
+    command = ApplicationEnvironmentCommand(
+        stage="installing_dependencies",
+        executable=tmp_path / "uv.exe",
+        arguments=("--no-config", "pip", "install", "--default-index", "https://mirrors.aliyun.com/pypi/simple/", "requests"),
+        current_dir=tmp_path,
+        environment_root=tmp_path / ".venv",
+        fallback_arguments=(("--no-config", "pip", "install", "requests"),),
+    )
+
+    output = SystemApplicationEnvironmentRunner().run(command)
+
+    assert output == ApplicationEnvironmentOutput()
+    assert len(invocations) == 2
+    assert "--default-index" in invocations[0]
+    assert "--default-index" not in invocations[1]
+
+
+@pytest.mark.parametrize(
+    "primary_outcome",
+    [
+        SimpleNamespace(returncode=1, stdout=b"", stderr=b"mirror error"),
+        subprocess.TimeoutExpired(["uv"], 300),
+        OSError("pipe failed"),
+    ],
+)
+def test_environment_runner_events_path_falls_back_on_error_timeout_and_oserror(
+    tmp_path: Path, monkeypatch, primary_outcome
+) -> None:
+    from watcherobot.distribution import dependency_progress
+
+    invocations: list[list[str]] = []
+    emitted: list[object] = []
+
+    class Sink:
+        def emit(self, event) -> None:
+            emitted.append(event)
+
+    def fake_run_dependency_install(args, *, cwd, env, events, max_output_bytes):
+        invocations.append(list(args))
+        if len(invocations) == 1:
+            if isinstance(primary_outcome, BaseException):
+                raise primary_outcome
+            return primary_outcome
+        return SimpleNamespace(returncode=0, stdout=b"ok", stderr=b"")
+
+    monkeypatch.setattr(
+        dependency_progress, "run_dependency_install", fake_run_dependency_install
+    )
+    monkeypatch.setattr(install_module.time, "sleep", lambda _: None)
+    command = ApplicationEnvironmentCommand(
+        stage="installing_dependencies",
+        executable=tmp_path / "uv.exe",
+        arguments=("--no-config", "pip", "install", "--default-index", "https://mirrors.aliyun.com/pypi/simple/", "requests"),
+        current_dir=tmp_path,
+        environment_root=tmp_path / ".venv",
+        fallback_arguments=(("--no-config", "pip", "install", "requests"),),
+    )
+
+    output = SystemApplicationEnvironmentRunner(events=Sink()).run(command)
+
+    assert output == ApplicationEnvironmentOutput(stdout=b"ok", stderr=b"")
+    assert len(invocations) == 2
+    assert "--default-index" in invocations[0]
+    assert "--default-index" not in invocations[1]
+
+
+def test_custom_pip_index_override_validates_https_without_credentials(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "published-source"
+    _write_source(source)
+    runtime = tmp_path / "runtime-source"
+    _write_runtime(runtime)
+
+    monkeypatch.setenv("WATCHER_PIP_INDEX_URL", "https://mirror.example.com/simple/")
+    runner = FakeEnvironmentRunner()
+    install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=tmp_path / "store-custom",
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=runner,
+    )
+    cmd = next(c for c in runner.commands if c.stage == "installing_dependencies")
+    idx = cmd.arguments.index("--default-index")
+    assert cmd.arguments[idx + 1] == "https://mirror.example.com/simple/"
+    assert len(cmd.fallback_arguments) == 1
+    assert "--default-index" not in cmd.fallback_arguments[0]
+
+    # Non-HTTPS, credential-bearing, query, fragment, or malformed IPv6 overrides must be ignored safely.
+    for unsafe in (
+        "http://insecure.example/simple/",
+        "https://user:pass@mirror.example/simple/",
+        "https://mirror.example/simple/?token=secret",
+        "https://mirror.example/simple/#frag",
+        "https://[::1/simple/",
+    ):
+        monkeypatch.setenv("WATCHER_PIP_INDEX_URL", unsafe)
+        safe_runner = FakeEnvironmentRunner()
+        install_application(
+            provider="huggingface",
+            repo_id=SPACE_ID,
+            commit=COMMIT,
+            store_root=tmp_path / f"store-unsafe-{abs(hash(unsafe))}",
+            runtime_root=runtime,
+            hub=FakeHub(source),
+            environment_runner=safe_runner,
+        )
+        safe_cmd = next(c for c in safe_runner.commands if c.stage == "installing_dependencies")
+        assert "--default-index" not in safe_cmd.arguments
+
+
+def test_esptool_is_optional_maintenance_dependency_not_core_dependency() -> None:
+    import sys
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    core_deps = [dep.lower() for dep in data["project"]["dependencies"]]
+    optional_deps = data["project"]["optional-dependencies"]
+    maintenance_deps = [dep.lower() for dep in optional_deps.get("maintenance", [])]
+    test_deps = [dep.lower() for dep in optional_deps.get("test", [])]
+
+    assert not any(dep.startswith("esptool") for dep in core_deps)
+    maintenance_esptool = [dep for dep in maintenance_deps if dep.startswith("esptool")]
+    assert len(maintenance_esptool) == 1
+    assert maintenance_esptool[0] in test_deps

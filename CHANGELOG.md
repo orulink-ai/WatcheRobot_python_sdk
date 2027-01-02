@@ -6,6 +6,7 @@
 
 ## [Unreleased] - 待发布
 
+- 优化 Windows 与 macOS 桌面应用安装速度（PR #206）：Runtime 校验与发布改为有界多线程并发及单遍摘要-时间戳计算，发布后直接对不可变已发布目录执行一次清单与文件树完整性校验；将 `esptool>=4.8,<6` 从核心依赖迁至可选 `maintenance` extra（非桌面环境如需维护烧录可安装 `watcherobot[maintenance]`）；`--provider gitee` 国内渠道安装应用依赖默认优先使用阿里云 PyPI 镜像并在失败时自动回退官方 PyPI（支持无凭据 HTTPS 的 `WATCHER_PIP_INDEX_URL` 覆盖）。
 - **试验版本（Experimental）**：重新启用 SDK 核心 RTC / WebRTC 编程接口（`watcherobot.application.ApplicationRtc`、`RTC_PROTOCOL`、`RTC_AUDIO_CAPABILITY`、`RTC_VIDEO_CAPABILITY`、`RtcSessionRejectedError`、`ApplicationContext.rtc`、`WatcheRobot.resource_rtc_baseline`），并明确标注为 **Experimental（试验版本）** 供受管全双工应用使用；内置测试台（`sdk-test-bench`）继续保持隐藏 RTC 面板与 `/api/rtc/*`、`/api/video/*`、`/api/diagnostics/rtc-*` 路由并排除 wheel 中 19 个 RTC 前端资源，`examples/robot_intercom` 暂保持未启用。
 - 新增丝滑对话表情、LOOI 双眼型（`design09` / `minimal`）、端侧人脸追踪与硬件 DAC 音量控制（`ctrl.audio.volume`）公开 SDK 领域接口（PR #198）。
 - 历史记录：PR #197 曾暂时注释停用上述 SDK RTC 接口并收口内置测试台打包清单，现核心 `ctx.rtc` 接口已按试验版本恢复启用。
