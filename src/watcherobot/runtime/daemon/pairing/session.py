@@ -363,11 +363,14 @@ class DevicePairingSession:
         now: float,
         device_id: str | None = None,
         local_device_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> LinkReuniteRequest:
         """Occupy the idle slot with an automatic reunite broadcast scan."""
 
         if self._state is not DevicePairingState.IDLE:
             raise PairingSessionError("device_slot_occupied")
+        if timeout_seconds is not None and timeout_seconds <= 0:
+            raise ValueError("reunite timeout must be positive")
         if target_mode not in LAN_PAIRING_TARGET_MODES:
             raise PairingSessionError("unsupported_target_mode")
         if type(websocket_port) is not int or not 1 <= websocket_port <= 65535:
@@ -407,7 +410,12 @@ class DevicePairingSession:
         self._session_token = None
         self._expected_peer_ip = None
         self._state = DevicePairingState.DISCOVERING
-        self._deadline = now + self._discovery_timeout_seconds
+        effective_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self._discovery_timeout_seconds
+        )
+        self._deadline = now + effective_timeout
         self._last_error = None
         return request
 
@@ -734,6 +742,13 @@ class DevicePairingSession:
         """Release a connected/reconnecting slot after explicit session end."""
 
         self._reset(last_error=None)
+
+    def set_idle_error(self, last_error: str | None) -> None:
+        """Refine the idle diagnostic error without leaving IDLE."""
+
+        if self._state is not DevicePairingState.IDLE:
+            raise PairingSessionError("invalid_state_transition")
+        self._last_error = last_error
 
     def end_device_session(self, *, pair_request_id: str) -> None:
         """Release only the current connected session reported by hardware."""

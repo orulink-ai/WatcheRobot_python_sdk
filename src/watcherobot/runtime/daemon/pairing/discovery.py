@@ -55,14 +55,17 @@ class LanDiscoveryCatalog:
         self._ttl_seconds = ttl_seconds
         self._max_devices = max_devices
         self._active_scan_ids: dict[str, float] = {}
+        self._scan_devices: dict[str, dict[str, DiscoveredDevice]] = {}
         self._devices: dict[str, DiscoveredDevice] = {}
 
     def begin_scan(self, scan_id: str, *, now: float) -> None:
         self._prune(now)
         self._active_scan_ids[scan_id] = now + self._ttl_seconds
+        self._scan_devices.setdefault(scan_id, {})
         while len(self._active_scan_ids) > 8:
             oldest = min(self._active_scan_ids, key=lambda key: self._active_scan_ids[key])
             self._active_scan_ids.pop(oldest, None)
+            self._scan_devices.pop(oldest, None)
 
     def record(
         self,
@@ -86,7 +89,7 @@ class LanDiscoveryCatalog:
                 key=lambda key: self._devices[key].last_seen_monotonic,
             )
             self._devices.pop(oldest_id, None)
-        self._devices[response.device_id] = DiscoveredDevice(
+        entry = DiscoveredDevice(
             device_id=response.device_id,
             ip=peer_ip,
             firmware_mode=response.firmware_mode,
@@ -97,11 +100,42 @@ class LanDiscoveryCatalog:
             last_seen_monotonic=now,
             last_seen_ms=int(time.time() * 1000) if wall_ms is None else wall_ms,
         )
+        self._devices[response.device_id] = entry
+        self._scan_devices.setdefault(response.scan_id, {})[response.device_id] = entry
         return True
 
     def get(self, device_id: str, *, now: float) -> DiscoveredDevice | None:
         self._prune(now)
         return self._devices.get(device_id)
+
+    def get_for_scan(
+        self,
+        device_id: str,
+        scan_id: str,
+        *,
+        now: float,
+    ) -> DiscoveredDevice | None:
+        self._prune(now)
+        scan_hits = self._scan_devices.get(scan_id)
+        if scan_hits is None:
+            return None
+        return scan_hits.get(device_id)
+
+    def list_devices_for_scan(
+        self,
+        scan_id: str,
+        *,
+        now: float,
+    ) -> list[dict[str, object]]:
+        self._prune(now)
+        scan_hits = self._scan_devices.get(scan_id)
+        if not scan_hits:
+            return []
+        ordered = sorted(
+            scan_hits.values(),
+            key=lambda item: (-item.last_seen_monotonic, item.device_id),
+        )
+        return [item.to_public_dict() for item in ordered]
 
     def list_devices(self, *, now: float) -> list[dict[str, object]]:
         self._prune(now)
@@ -113,6 +147,7 @@ class LanDiscoveryCatalog:
 
     def clear(self) -> None:
         self._active_scan_ids.clear()
+        self._scan_devices.clear()
         self._devices.clear()
 
     def _prune(self, now: float) -> None:
@@ -121,6 +156,7 @@ class LanDiscoveryCatalog:
         ]
         for scan_id in expired_scans:
             self._active_scan_ids.pop(scan_id, None)
+            self._scan_devices.pop(scan_id, None)
         expired_devices = [
             device_id
             for device_id, entry in self._devices.items()
