@@ -168,12 +168,15 @@ def tree_stamp(root: Path) -> str | None:
     try:
         entries = _collect_entries(root)
         if len(entries) >= _PARALLEL_FILE_THRESHOLD:
-            with ThreadPoolExecutor(max_workers=_hash_workers()) as pool:
+            pool = ThreadPoolExecutor(max_workers=_hash_workers())
+            try:
                 for encoded in pool.map(
                     lambda item: _hash_single_file_for_stamp(root, item), entries
                 ):
                     check_cancelled()
                     digest.update(encoded)
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
         else:
             for item in entries:
                 digest.update(_hash_single_file_for_stamp(root, item))
@@ -201,8 +204,8 @@ def _metadata_only_stamp(root: Path) -> str | None:
 
 
 def _read_small_file_with_hash(
-    path: Path, metadata: os.stat_result
-) -> tuple[bytes, str, int | None]:
+    path: Path, metadata: os.stat_result, *, include_stamp: bool
+) -> tuple[bytes, str | None, bool, int]:
     check_cancelled()
     with path.open("rb") as stream:
         fd_meta = os.fstat(stream.fileno())
@@ -212,12 +215,14 @@ def _read_small_file_with_hash(
         check_cancelled()
         if len(data) != metadata.st_size:
             raise ValueError("Runtime bundle changed during verification")
+    if not include_stamp:
+        return data, None, False, 0
     content_hex = hashlib.sha256(data).hexdigest()
     try:
         change = _change_time(path, metadata)
+        return data, content_hex, True, change
     except (OSError, NotImplementedError):
-        change = None
-    return data, content_hex, change
+        return data, content_hex, False, 0
 
 
 def _compute_bundle_digest_and_stamp(
@@ -269,15 +274,25 @@ def _compute_bundle_digest_and_stamp(
         batch: list[tuple[Path, os.stat_result]],
         pool: ThreadPoolExecutor | None,
     ) -> None:
+        nonlocal stamp_ok
         if not batch:
             return
+        need_stamp = stamp_ok
         if pool is not None and len(batch) >= _PARALLEL_FILE_THRESHOLD:
             results = list(
-                pool.map(lambda item: _read_small_file_with_hash(item[0], item[1]), batch)
+                pool.map(
+                    lambda item: _read_small_file_with_hash(
+                        item[0], item[1], include_stamp=need_stamp
+                    ),
+                    batch,
+                )
             )
         else:
-            results = [_read_small_file_with_hash(p, m) for p, m in batch]
-        for (path, metadata), (data, content_hex, change) in zip(batch, results):
+            results = [
+                _read_small_file_with_hash(p, m, include_stamp=need_stamp)
+                for p, m in batch
+            ]
+        for (path, metadata), (data, content_hex, change_ok, change) in zip(batch, results):
             check_cancelled()
             name = path.relative_to(root).as_posix().encode("utf-8")
             bundle_hash.update(len(name).to_bytes(8, "big"))
@@ -287,8 +302,8 @@ def _compute_bundle_digest_and_stamp(
             bundle_hash.update(metadata.st_size.to_bytes(8, "big"))
             bundle_hash.update(data)
             if stamp_ok:
-                if change is None:
-                    update_stamp(path, metadata, False, content_hex, None)
+                if not change_ok:
+                    stamp_ok = False
                 else:
                     update_stamp(path, metadata, False, content_hex, None, change_override=change)
         batch.clear()
@@ -322,8 +337,13 @@ def _compute_bundle_digest_and_stamp(
             if is_link:
                 flush_small_batch(small_batch, pool)
                 small_batch_bytes = 0
-                target = os.readlink(path)
-                update_stamp(path, metadata, True, None, target)
+                if stamp_ok:
+                    try:
+                        target = os.readlink(path)
+                    except (OSError, NotImplementedError):
+                        stamp_ok = False
+                    else:
+                        update_stamp(path, metadata, True, None, target)
                 continue
             if not stat.S_ISREG(metadata.st_mode):
                 continue
@@ -387,17 +407,33 @@ def compute_bundle_digest(root: Path, *, running_on_windows: bool | None = None)
     return identity
 
 
+def compute_bundle_digest_and_stamp(
+    root: Path, *, running_on_windows: bool | None = None
+) -> tuple[str, str | None]:
+    """Compute canonical bundle_digest and tree_stamp together in a single parallel pass."""
+    on_windows = (os.name == "nt") if running_on_windows is None else running_on_windows
+    return _compute_bundle_digest_and_stamp(
+        root, include_stamp=True, running_on_windows=on_windows
+    )
+
+
 def digest_and_stamp(
     root: Path, compute: Callable[[Path], str] | None = None
 ) -> tuple[str, str | None]:
     """Compute bundle identity and content stamp in a single pass when possible."""
-    if (
-        compute is None or getattr(compute, "_supports_single_pass_verification", False)
-    ) and tree_stamp is _DEFAULT_TREE_STAMP:
+    single_pass: Callable[[Path], tuple[str, str | None]] | None = None
+    if compute is None:
+        single_pass = compute_bundle_digest_and_stamp
+    else:
+        bound = getattr(compute, "_single_pass_digest_and_stamp", None)
+        if callable(bound):
+            single_pass = bound
+        elif getattr(compute, "_supports_single_pass_verification", False):
+            single_pass = compute_bundle_digest_and_stamp
+
+    if single_pass is not None and tree_stamp is _DEFAULT_TREE_STAMP:
         meta_before = _metadata_only_stamp(root)
-        identity, stamp = _compute_bundle_digest_and_stamp(
-            root, include_stamp=True, running_on_windows=(os.name == "nt")
-        )
+        identity, stamp = single_pass(root)
         meta_after = _metadata_only_stamp(root) if meta_before is not None else None
         if meta_before is not None and meta_after != meta_before:
             raise ValueError("Runtime bundle changed during verification")
@@ -470,8 +506,7 @@ def verified_digest(
         before = tree_stamp(root)
         if before is not None and before == expected_stamp:
             return expected_digest, before
-        identity = compute(root)
-        after = tree_stamp(root) if before is not None else None
+        identity, after = digest_and_stamp(root, compute)
         if before is not None and after != before:
             raise ValueError("Runtime bundle changed during verification")
         remember(root, cache, identity, after)

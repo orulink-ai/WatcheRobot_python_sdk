@@ -919,6 +919,8 @@ def _validated_https_index_url(raw: str | None) -> str | None:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
     ):
         return None
     return candidate

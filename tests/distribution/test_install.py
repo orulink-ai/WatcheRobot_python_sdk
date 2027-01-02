@@ -868,8 +868,13 @@ def test_custom_pip_index_override_validates_https_without_credentials(
     assert len(cmd.fallback_arguments) == 1
     assert "--default-index" not in cmd.fallback_arguments[0]
 
-    # Non-HTTPS or credential-bearing override must be ignored safely.
-    for unsafe in ("http://insecure.example/simple/", "https://user:pass@mirror.example/simple/"):
+    # Non-HTTPS, credential-bearing, query, or fragment overrides must be ignored safely.
+    for unsafe in (
+        "http://insecure.example/simple/",
+        "https://user:pass@mirror.example/simple/",
+        "https://mirror.example/simple/?token=secret",
+        "https://mirror.example/simple/#frag",
+    ):
         monkeypatch.setenv("WATCHER_PIP_INDEX_URL", unsafe)
         safe_runner = FakeEnvironmentRunner()
         install_application(

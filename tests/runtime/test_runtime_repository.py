@@ -370,3 +370,31 @@ def test_parallel_bundle_digest_matches_canonical_sha256(tmp_path: Path) -> None
     digest, stamp = bundle_verification.digest_and_stamp(root, bundle_digest)
     assert digest == bundle_digest(root)
     assert stamp == bundle_verification.tree_stamp(root)
+
+
+def test_single_pass_digest_respects_platform_flag_and_stale_receipt_refresh(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from watcherobot.runtime import bundle_verification, repository
+
+    source = tmp_path / "source"
+    source.mkdir()
+    for idx in range(5):
+        (source / f"file_{idx}.bin").write_bytes(f"payload-{idx}".encode())
+
+    # Monkeypatching repository._running_on_windows must propagate into single-pass digest.
+    for fake_windows in (True, False):
+        monkeypatch.setattr(repository, "_running_on_windows", lambda v=fake_windows: v)
+        single_digest, _ = bundle_verification.digest_and_stamp(source, bundle_digest)
+        assert single_digest == bundle_digest(source)
+
+    monkeypatch.undo()
+    shared = tmp_path / "shared"
+    first = prepare_bundle(source, shared)
+    assert first.is_dir()
+
+    # Mutating source invalidates the old receipt and refreshes cleanly via digest_and_stamp.
+    (source / "file_0.bin").write_bytes(b"payload-0-updated")
+    second = prepare_bundle(source, shared)
+    assert second != first
+    assert bundle_digest(second) == bundle_digest(source)

@@ -16,6 +16,7 @@ from collections.abc import Iterator
 
 from .bundle_verification import (
     compute_bundle_digest,
+    compute_bundle_digest_and_stamp,
     remember,
     verified_digest,
     verify_staged_bundle,
@@ -98,7 +99,15 @@ def bundle_digest(root: Path) -> str:
     )
 
 
+def _bundle_digest_and_stamp(root: Path) -> tuple[str, str | None]:
+    return compute_bundle_digest_and_stamp(
+        Path(_windows_extended_path(root)),
+        running_on_windows=_running_on_windows(),
+    )
+
+
 setattr(bundle_digest, "_supports_single_pass_verification", True)
+setattr(bundle_digest, "_single_pass_digest_and_stamp", _bundle_digest_and_stamp)
 
 
 def prepare_bundle(source: Path, repository: Path | None = None) -> Path:

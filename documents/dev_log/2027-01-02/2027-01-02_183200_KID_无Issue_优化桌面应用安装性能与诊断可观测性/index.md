@@ -5,14 +5,14 @@
 - 创建时间及时区：2027-01-02 18:32:00 +08:00
 - 建档作者：KID
 - 参与者：KID、Antigravity
-- 最后更新时间：2027-01-02 19:05:00 +08:00
+- 最后更新时间：2027-01-02 19:21:00 +08:00
 - 关联 Issue / 需求：无Issue（用户现场排查 Windows 安装 `com.orulink.expression_lab` 耗时约 86–95s 并要求同步优化 macOS）
 - 相关分支：`perf/app-install-speed-20270102`（基于 `main` `93eef30`，隔离工作树 `.worktrees/app-install-perf-sdk`）
-- 关联 PR：待提交后回填
+- 关联 PR：https://github.com/orulink-ai/WatcheRobot_python_sdk/pull/206
 - 涉及模块：`src/watcherobot/runtime/bundle_verification.py`、`src/watcherobot/runtime/repository.py`、`src/watcherobot/distribution/install.py`、`pyproject.toml`、`tests/test_release.py`、`docs/shared-runtime.zh-CN.md`
 - 类型：性能优化 / 重构
-- 任务状态：待验证（Windows 自动化与基准已全部通过，待提交后由 Linux CI 复验 POSIX 权限位用例、macOS 真机复验）
-- 交付状态：准备在隔离分支提交、推送并创建 Draft PR
+- 任务状态：已完成（双仓本地 CI、代码审查修复与 Linux POSIX 回归均通过，准备合并 PR #206）
+- 交付状态：代码审查二次加固完成，准备推送并合并至 `main`
 
 ## 背景与目标
 
@@ -89,6 +89,11 @@
 - Windows 本机无法直接执行 POSIX 权限位（`0o111`）和 macOS 真机安装测试（4 项 POSIX 单测在 Windows 按预期跳过）；已在代码中完整保留非 Windows 分支逻辑，待 macOS CI 或 macOS 本机补验。
 
 ## 变更记录
+
+### 2027-01-02 19:21:00 +08:00｜KID / Antigravity
+- 本次改动：合并前逐行代码审查修复 6 项边界隐患（`bundle_digest` 透传 `_running_on_windows` 与 Windows 扩展路径至单遍校验；`include_stamp=False` 跳过冗余逐文件 SHA-256 与 Win32 句柄读取；非软链重解析点容错不中断 `compute_bundle_digest`；`verified_digest` 陈旧回执改走 `digest_and_stamp`；`tree_stamp` 取消时立即 `cancel_futures=True`；`WATCHER_PIP_INDEX_URL` 拒绝 query/fragment），补充对应回归测试。
+- 验证结果：本地 CI（15 组定向 pytest 236 通过 / 4 POSIX 跳过、`examples/expression_lab/tests` 30 通过、`mypy` 149 文件 0 错误、`node --test tests/js/*.mjs` 224 通过 / 1 跳过、`python -m build` 生成 sdist 与 wheel）全绿；远端 Linux CI（run 53289197603）Python 3.10 与 3.12 均 100% 通过本次改动与全部 4 项 POSIX 用例（仅存在与本次无关的既有 Runner 环境失败）。
+- 尚存问题：macOS 宿主真机安装实测留待后续发版前验收。
 
 ### 2027-01-02 18:54:00 +08:00｜KID / Antigravity
 - 本次改动：完成并发单遍校验、`esptool` 拆入 `maintenance` extra、CN 阿里云 PyPI 镜像及自动回退实现与全套测试/基准验证。
