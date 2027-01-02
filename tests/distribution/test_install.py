@@ -731,3 +731,67 @@ def test_runtime_verification_reports_bytes_without_changing_digest(tmp_path):
     assert reports[0] == (0, 8)
     assert reports[-1] == (8, 8)
     assert [done for done, _ in reports] == sorted(done for done, _ in reports)
+
+
+def test_install_isolates_uv_cache_inside_store_root(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "source"
+    _write_source(source)
+    runtime = tmp_path / "runtime"
+    _write_runtime(runtime)
+    store_root = tmp_path / "application-store"
+    runner = FakeEnvironmentRunner()
+
+    install_application(
+        provider="huggingface",
+        repo_id=SPACE_ID,
+        commit=COMMIT,
+        store_root=store_root,
+        runtime_root=runtime,
+        hub=FakeHub(source),
+        environment_runner=runner,
+    )
+
+    expected_cache = str(store_root.resolve() / "cache" / "uv")
+    creating = next(cmd for cmd in runner.commands if cmd.stage == "creating_environment")
+    assert dict(creating.environment).get("UV_CACHE_DIR") == expected_cache
+
+    captured_env: dict[str, str] = {}
+
+    def fake_run(args, *, cwd, env, stdin, capture_output, check, timeout):
+        captured_env.update(env)
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "host-locked-uv-cache"))
+    monkeypatch.setattr(install_module.subprocess, "run", fake_run)
+    sys_runner = SystemApplicationEnvironmentRunner()
+    sys_runner.run(
+        ApplicationEnvironmentCommand(
+            stage="creating_environment",
+            executable=tmp_path / "uv",
+            arguments=("venv",),
+            current_dir=tmp_path,
+            environment_root=tmp_path / ".venv",
+            environment=(("UV_CACHE_DIR", expected_cache),),
+        )
+    )
+    assert captured_env["UV_CACHE_DIR"] == expected_cache
+    assert Path(expected_cache).is_dir()
+
+    captured_default: dict[str, str] = {}
+
+    def fake_run_default(args, *, cwd, env, stdin, capture_output, check, timeout):
+        captured_default.update(env)
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(install_module.subprocess, "run", fake_run_default)
+    sys_runner.run(
+        ApplicationEnvironmentCommand(
+            stage="creating_environment",
+            executable=tmp_path / "uv",
+            arguments=("venv",),
+            current_dir=tmp_path,
+            environment_root=tmp_path / ".venv",
+        )
+    )
+    assert captured_default.get("UV_CACHE_DIR") != str(tmp_path / "host-locked-uv-cache")
+    assert captured_default.get("UV_CACHE_DIR")

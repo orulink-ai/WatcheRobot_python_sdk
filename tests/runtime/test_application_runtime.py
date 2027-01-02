@@ -927,3 +927,53 @@ def test_running_application_cannot_switch_controlled_launcher(
         await manager.stop()
 
     asyncio.run(scenario())
+
+
+def test_runtime_reports_stopping_state_while_waiting_for_shutdown(
+    tmp_path: Path,
+) -> None:
+    delayed_stop_app = """
+import asyncio
+import os
+from pathlib import Path
+
+from websockets.asyncio.client import connect
+
+
+async def main():
+    signal = Path(os.environ["WATCHER_APP_SHUTDOWN_SIGNAL"])
+    async with (
+        connect(os.environ["WATCHER_APP_DESKTOP_WS_URL"]),
+        connect(os.environ["WATCHER_APP_DEVICE_WS_URL"]),
+    ):
+        while not signal.exists():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.35)
+
+
+asyncio.run(main())
+"""
+
+    async def scenario() -> None:
+        app_dir = tmp_path / "application"
+        _write_application(app_dir, delayed_stop_app)
+        manager = _build_selected_manager(app_dir, app_id="test_app")
+
+        await manager.start()
+        assert manager.last_state is ApplicationState.RUNNING
+
+        stop_task = asyncio.create_task(manager.stop())
+        observed_stopping = False
+        for _ in range(50):
+            if manager.last_state is ApplicationState.STOPPING:
+                observed_stopping = True
+                break
+            await asyncio.sleep(0.01)
+
+        await stop_task
+
+        assert observed_stopping is True
+        assert ApplicationState.STOPPING.value == "stopping"
+        assert manager.last_state is ApplicationState.ENDED
+
+    asyncio.run(scenario())
